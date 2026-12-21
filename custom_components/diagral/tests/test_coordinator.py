@@ -7,6 +7,10 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from custom_components.diagral import coordinator as coordinator_module
 from custom_components.diagral.const import (
+    CONF_API_KEY,
+    CONF_SERIAL_ID,
+    DIAGRAL_VENDOR,
+    INTERACTIVE_REQUEST_TIMEOUT,
     PING_TIMEOUT,
     READ_ATTEMPT_TIMEOUTS,
     READ_RETRY_BUDGET,
@@ -17,11 +21,14 @@ from pydiagral.exceptions import (
     AuthenticationError,
     ClientError,
     DiagralAPIError,
+    PinCodeError,
     ServerError,
     ValidationError,
 )
 import pytest
 
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 OLD_DATA = {"system_status": "old"}
@@ -119,6 +126,126 @@ class TestRetries:
         coordinator = make_coordinator()
         coordinator.api.get_system_status.return_value = None
         assert await coordinator._async_update_data() is OLD_DATA
+        sleep.assert_not_awaited()
+
+
+class TestMissingApiKey:
+    """Only a confirmed missing key should start Home Assistant reauthentication."""
+
+    @staticmethod
+    def make_refused_coordinator() -> DiagralDataUpdateCoordinator:
+        """Return a refused read for an entry with a stored key."""
+        coordinator = make_coordinator()
+        coordinator.config_entry = SimpleNamespace(
+            data={
+                CONF_SERIAL_ID: "FAKECENTRAL01",
+                CONF_USERNAME: "user@example.com",
+                CONF_PASSWORD: "PASSWORD",
+                CONF_API_KEY: "STOREDAPIKEY",
+            }
+        )
+        coordinator.api.session = object()
+        coordinator.api.get_system_status.side_effect = AuthenticationError(
+            "HTTP 401", status_code=401
+        )
+        return coordinator
+
+    @staticmethod
+    def account_client(systems: list) -> tuple[MagicMock, MagicMock]:
+        """Return an offline fresh account client and its class."""
+        account_api = MagicMock()
+        account_api.get_systems = AsyncMock(return_value=systems)
+        api_cls = MagicMock()
+        api_cls.return_value.__aenter__ = AsyncMock(return_value=account_api)
+        api_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+        return api_cls, account_api
+
+    async def test_http_401_with_absent_key_requests_reauthentication(self, sleep):
+        """A refused read and absent key identify a credential the user can renew."""
+        coordinator = self.make_refused_coordinator()
+        api_cls, account_api = self.account_client(
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["OTHERKEY"])]
+        )
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(ConfigEntryAuthFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        assert coordinator.api.get_system_status.await_count == 1
+        assert api_cls.call_args.kwargs == {
+            "username": "user@example.com",
+            "password": "PASSWORD",
+            "session": coordinator.api.session,
+            "vendor": DIAGRAL_VENDOR,
+            "request_timeout": INTERACTIVE_REQUEST_TIMEOUT,
+        }
+        sleep.assert_not_awaited()
+
+    async def test_http_401_with_still_valid_key_remains_update_failure(self, sleep):
+        """A 401 alone cannot prove that the stored API key needs replacing."""
+        coordinator = self.make_refused_coordinator()
+        api_cls, account_api = self.account_client(
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["STOREDAPIKEY"])]
+        )
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        sleep.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "systems",
+        [
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=None)],
+            [
+                SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=[]),
+                SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=[]),
+            ],
+        ],
+        ids=["missing-key-list", "ambiguous-central"],
+    )
+    async def test_inconclusive_key_list_does_not_request_reauth(self, sleep, systems):
+        """Malformed or ambiguous account data cannot prove key absence."""
+        coordinator = self.make_refused_coordinator()
+        api_cls, account_api = self.account_client(systems)
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        sleep.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            AuthenticationError("HTTP 403", status_code=403),
+            PinCodeError("PIN refused", status_code=401),
+        ],
+        ids=["not-401", "pin-refused"],
+    )
+    async def test_other_auth_failures_do_not_check_api_key(self, sleep, error):
+        """Only an account 401 calls the independent key check."""
+        coordinator = make_coordinator()
+        coordinator.api.get_system_status.side_effect = error
+        api_cls = MagicMock()
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        api_cls.assert_not_called()
         sleep.assert_not_awaited()
 
 

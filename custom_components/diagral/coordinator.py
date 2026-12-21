@@ -2,14 +2,29 @@
 
 import asyncio
 from datetime import datetime, timedelta
+from http import HTTPStatus
 import logging
 from typing import TYPE_CHECKING, Any
 
 from pydiagral.api import DiagralAPI
-from pydiagral.exceptions import ClientError, DiagralAPIError, ServerError
-from pydiagral.models import AlarmConfiguration, Anomalies, DeviceInfos, SystemStatus
+from pydiagral.exceptions import (
+    AuthenticationError,
+    ClientError,
+    DiagralAPIError,
+    PinCodeError,
+    ServerError,
+)
+from pydiagral.models import (
+    AlarmConfiguration,
+    Anomalies,
+    DeviceInfos,
+    SystemApiKeys,
+    SystemStatus,
+)
 
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -17,9 +32,13 @@ import homeassistant.util.dt as dt_util
 
 from .const import (
     BRAND,
+    CONF_API_KEY,
+    CONF_SERIAL_ID,
     DEFAULT_SCAN_INTERVAL,
+    DIAGRAL_VENDOR,
     DOMAIN,
     HTTP_SERVER_ERROR,
+    INTERACTIVE_REQUEST_TIMEOUT,
     PING_TIMEOUT,
     READ_ATTEMPT_TIMEOUTS,
     READ_RETRY_BUDGET,
@@ -38,6 +57,28 @@ def is_transient_error(err: Exception) -> bool:
         return True
     status_code = getattr(err, "status_code", None)
     return status_code is not None and status_code >= HTTP_SERVER_ERROR
+
+
+def stored_key_is_listed(
+    systems: list[SystemApiKeys], serial_id: str, api_key: str
+) -> bool | None:
+    """Return key presence only when the central's complete list is unambiguous."""
+    if not isinstance(serial_id, str) or not isinstance(api_key, str) or not api_key:
+        return None
+    matches = [
+        system
+        for system in systems
+        if isinstance(system.serial_id, str)
+        and system.serial_id.casefold() == serial_id.casefold()
+    ]
+    if len(matches) != 1:
+        return None
+    keys = matches[0].api_keys
+    if not isinstance(keys, list) or not all(
+        isinstance(key, str) and key for key in keys
+    ):
+        return None
+    return api_key in keys
 
 
 class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
@@ -89,6 +130,37 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed("Timeout communicating with API") from err
         except DiagralAPIError as err:
             self.last_error = type(err).__name__
+            if (
+                isinstance(err, AuthenticationError)
+                and not isinstance(err, PinCodeError)
+                and err.status_code == HTTPStatus.UNAUTHORIZED
+            ):
+                try:
+                    # A 401 alone can also mean a wrong PIN or a cloud error.
+                    # A new client avoids a cached bearer token that may have
+                    # expired while normal signed reads kept working.
+                    async with DiagralAPI(
+                        username=self.config_entry.data[CONF_USERNAME],
+                        password=self.config_entry.data[CONF_PASSWORD],
+                        request_timeout=INTERACTIVE_REQUEST_TIMEOUT,
+                        session=self.api.session,
+                        vendor=DIAGRAL_VENDOR,
+                    ) as account_api:
+                        systems = await account_api.get_systems()
+                except DiagralAPIError:
+                    pass
+                else:
+                    if (
+                        stored_key_is_listed(
+                            systems,
+                            self.config_entry.data[CONF_SERIAL_ID],
+                            self.config_entry.data[CONF_API_KEY],
+                        )
+                        is False
+                    ):
+                        raise ConfigEntryAuthFailed(
+                            "The stored Diagral API key is absent from the central"
+                        ) from err
             raise UpdateFailed(f"Error communicating with API: {err}") from err
 
         self.last_success = dt_util.utcnow()

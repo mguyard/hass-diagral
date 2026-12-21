@@ -7,12 +7,16 @@
         },
         "error": {
             "cannot_connect": "Failed to connect",
+            "central_not_found": "This central is no longer available to the Diagral account.",
+            "key_still_listed": "The saved API key is still listed, but access is failing. Check the saved secret or PIN, or retry later. No replacement key was created.",
             "invalid_auth": "Invalid authentication",
+            "reauth_invalid_auth": "Diagral refused the saved account credentials. Update them using Reconfigure, then retry this repair.",
             "invalid_email": "Please enter a valid email address.",
             "invalid_alarmpanel_code": "Invalid Alarm Panel Code. Alarm Panel Code must contain only digits (4 or more).",
             "missing_alarmpanel_code": "Alarm Panel Code is required when you set the action type to something other than `Never`.",
             "invalid_pin": "Invalid Master (PIN) code. Master (PIN) code must contain only digits.",
             "pin_refused": "Diagral refused the Master (PIN) code for this central. Check it and enter it again.",
+            "reauth_pin_refused": "The new key was validated, but the central rejected the status read. Check the saved PIN using Reconfigure, then retry this repair.",
             "unknown": "Unexpected error"
         },
         "step": {
@@ -52,6 +56,10 @@
                     "password": "Leave empty to keep the current value.",
                     "pin_code": "Leave empty to keep the current value."
                 }
+            },
+            "reauth_confirm": {
+                "title": "Restore Diagral access",
+                "description": "The saved API key is no longer listed for this central in your Diagral account. Confirm to create and verify a replacement key, then reload this integration. The existing configuration and entities will be kept."
             },
             "options": {
                 "title": "Options",

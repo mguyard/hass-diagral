@@ -7,12 +7,16 @@
         },
         "error": {
             "cannot_connect": "Échec de la connexion",
+            "central_not_found": "Cette centrale n'est plus accessible avec le compte Diagral.",
+            "key_still_listed": "La clé API enregistrée est toujours présente, mais l'accès échoue. Vérifiez le secret ou le code PIN enregistrés, ou réessayez plus tard. Aucune nouvelle clé n'a été créée.",
             "invalid_auth": "Authentification invalide",
+            "reauth_invalid_auth": "Diagral a refusé les identifiants enregistrés. Mettez-les à jour avec Reconfigurer, puis relancez cette réparation.",
             "invalid_email": "Veuillez entrer une adresse e-mail valide.",
             "invalid_alarmpanel_code": "Code du panneau d'alarme invalide. Le code doit contenir uniquement des chiffres (4 ou plus).",
             "missing_alarmpanel_code": "Le code du panneau d'alarme est requis lorsque vous configurez le type d'action sur une valeur autre que `Jamais`.",
             "invalid_pin": "Master (PIN) code invalide. Le Master (PIN) code doit contenir uniquement des chiffres.",
             "pin_refused": "Diagral a refusé le Master (PIN) code pour cette centrale. Vérifiez-le et saisissez-le à nouveau.",
+            "reauth_pin_refused": "La nouvelle clé a été validée, mais la centrale a refusé la lecture de son état. Vérifiez le code PIN avec Reconfigurer, puis relancez cette réparation.",
             "unknown": "Erreur inattendue"
         },
         "step": {
@@ -52,6 +56,10 @@
                     "password": "Laisser vide pour conserver la valeur actuelle.",
                     "pin_code": "Laisser vide pour conserver la valeur actuelle."
                 }
+            },
+            "reauth_confirm": {
+                "title": "Rétablir l'accès Diagral",
+                "description": "La clé API enregistrée ne figure plus parmi celles de cette centrale dans votre compte Diagral. Confirmez pour créer et vérifier une nouvelle clé, puis recharger l'intégration. La configuration et les entités existantes seront conservées."
             },
             "options": {
                 "title": "Options",

@@ -25,7 +25,9 @@ from custom_components.diagral.config_flow import (
 from custom_components.diagral.const import (
     CONF_ALARMPANEL_ACTIONTYPE_CODE,
     CONF_ALARMPANEL_CODE,
+    CONF_API_KEY,
     CONF_PIN_CODE,
+    CONF_SECRET_KEY,
     CONF_SERIAL_ID,
     DIAGRAL_VENDOR,
     INTERACTIVE_REQUEST_TIMEOUT,
@@ -41,10 +43,13 @@ from pydiagral.exceptions import (
     PinCodeError,
     ServerError,
 )
+from pydiagral.models import ApiKeyWithSecret, TryConnectResult
 import pytest
 
+from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.data_entry_flow import AbortFlow
+from homeassistant.helpers.typing import UNDEFINED
 
 TRANSLATIONS = pathlib.Path(__file__).parent.parent / "translations"
 
@@ -871,3 +876,181 @@ class TestReconfigureSecrets:
         assert account.username == "new@example.com"
         assert account.password == ACCOUNT.password
         assert account.pin_code == ACCOUNT.pin_code
+
+
+class TestReauthMissingApiKey:
+    """The native reauth flow renews only a confirmed missing API key."""
+
+    @staticmethod
+    def make_flow() -> tuple[DiagralConfigFlow, MagicMock, MagicMock, MagicMock]:
+        """Bind a reauth flow to one existing entry and an offline Diagral client."""
+        entry = MagicMock()
+        entry.entry_id = "entry"
+        entry.unique_id = ACCOUNT.serial_id
+        entry.title = f"fake home ({ACCOUNT.serial_id})"
+        entry.update_listeners = []
+        entry.data = {
+            CONF_SERIAL_ID: ACCOUNT.serial_id,
+            CONF_USERNAME: ACCOUNT.username,
+            CONF_PASSWORD: ACCOUNT.password,
+            CONF_PIN_CODE: ACCOUNT.pin_code,
+            CONF_API_KEY: "OLDAPIKEY",
+            CONF_SECRET_KEY: "OLDSECRETKEY",
+            "webhook_id": "EXISTINGWEBHOOK",
+        }
+        entry.options = {
+            "alarmpanel_options": {CONF_ALARMPANEL_ACTIONTYPE_CODE: "never"}
+        }
+        flow = DiagralConfigFlow()
+        flow.hass = MagicMock()
+        flow.hass.config_entries.async_get_known_entry.return_value = entry
+        flow.context = {"source": SOURCE_REAUTH, "entry_id": entry.entry_id}
+
+        api = MagicMock()
+        api.get_systems = AsyncMock(
+            return_value=[SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=[])]
+        )
+        api.try_connection = AsyncMock(
+            return_value=TryConnectResult(
+                result=True,
+                keys=ApiKeyWithSecret(api_key="NEWAPIKEY", secret_key="NEWSECRETKEY"),
+            )
+        )
+        api_cls = MagicMock()
+        api_cls.return_value.__aenter__ = AsyncMock(return_value=api)
+        api_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+        return flow, entry, api_cls, api
+
+    @staticmethod
+    def add_signed_client(api_cls: MagicMock) -> MagicMock:
+        """Answer the second SDK connection with the entry's stored keys."""
+        signed_api = MagicMock()
+        signed_api.get_configuration = AsyncMock(return_value=MagicMock(groups=[]))
+        signed_api.get_system_status = AsyncMock(return_value=MagicMock())
+        signed_context = MagicMock()
+        signed_context.__aenter__ = AsyncMock(return_value=signed_api)
+        signed_context.__aexit__ = AsyncMock(return_value=None)
+        api_cls.side_effect = [api_cls.return_value, signed_context]
+        return signed_api
+
+    async def test_reauth_asks_for_confirmation_before_creating_a_key(self):
+        """Opening the repair neither uses stored secrets in the form nor creates a key."""
+        flow, entry, api_cls, _ = self.make_flow()
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth(entry.data)
+
+        assert result["type"] == "form"
+        assert result["step_id"] == "reauth_confirm"
+        assert form_fields(result) == set()
+        assert all(
+            secret not in str(result)
+            for secret in ("secret", "1234", "OLDAPIKEY", "OLDSECRETKEY")
+        )
+        api_cls.assert_not_called()
+
+    async def test_confirmed_absence_replaces_keys_on_the_same_entry(self):
+        """Renewal changes only the two keys and reloads the existing entry."""
+        flow, entry, api_cls, api = self.make_flow()
+        original_data = dict(entry.data)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["type"] == "abort"
+        assert result["reason"] == "reauth_successful"
+        api.get_systems.assert_awaited_once_with()
+        api.try_connection.assert_awaited_once_with(ephemeral=False)
+        updated = flow.hass.config_entries.async_update_entry.call_args.kwargs
+        assert updated["entry"] is entry
+        assert updated["data"] == {
+            **original_data,
+            CONF_API_KEY: "NEWAPIKEY",
+            CONF_SECRET_KEY: "NEWSECRETKEY",
+        }
+        assert updated["unique_id"] is UNDEFINED
+        assert updated["options"] is UNDEFINED
+        assert entry.data == original_data
+        flow.hass.config_entries.async_schedule_reload.assert_called_once_with(
+            entry.entry_id
+        )
+        assert api_cls.call_args.kwargs["serial_id"] == ACCOUNT.serial_id
+        assert "apikey" not in api_cls.call_args.kwargs
+        assert "secret_key" not in api_cls.call_args.kwargs
+
+    async def test_recovered_key_clears_stale_reauth_without_creating_one(self):
+        """A listed key that still supports signed reads can be reloaded as is."""
+        flow, entry, api_cls, api = self.make_flow()
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=["OLDAPIKEY"])
+        ]
+        signed_api = self.add_signed_client(api_cls)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["reason"] == "reauth_successful"
+        api.get_systems.assert_awaited_once_with()
+        signed_api.get_configuration.assert_awaited_once_with()
+        signed_api.get_system_status.assert_awaited_once_with()
+        api.try_connection.assert_not_awaited()
+        updated = flow.hass.config_entries.async_update_entry.call_args.kwargs
+        assert updated["entry"] is entry
+        assert updated["data"] is UNDEFINED
+        flow.hass.config_entries.async_schedule_reload.assert_called_once_with(
+            entry.entry_id
+        )
+        assert api_cls.call_args_list[1].kwargs["apikey"] == "OLDAPIKEY"
+        assert api_cls.call_args_list[1].kwargs["secret_key"] == "OLDSECRETKEY"
+        assert api_cls.call_args_list[1].kwargs["pincode"] == ACCOUNT.pin_code
+
+    async def test_listed_but_unusable_key_does_not_create_another(self):
+        """A listed key with failing signed reads needs diagnosis, not replacement."""
+        flow, _, api_cls, api = self.make_flow()
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=["OLDAPIKEY"])
+        ]
+        signed_api = self.add_signed_client(api_cls)
+        signed_api.get_system_status.side_effect = AuthenticationError(
+            "HTTP 401", status_code=401
+        )
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": "key_still_listed"}
+        signed_api.get_configuration.assert_awaited_once_with()
+        signed_api.get_system_status.assert_awaited_once_with()
+        api.try_connection.assert_not_awaited()
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+
+    async def test_missing_central_does_not_create_a_key(self):
+        """A different central on the account cannot receive this entry's renewal."""
+        flow, _, api_cls, api = self.make_flow()
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id="OTHERCENTRAL99", api_keys=[])
+        ]
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": "central_not_found"}
+        api.try_connection.assert_not_awaited()
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+
+    async def test_missing_key_list_does_not_create_a_key(self):
+        """An incomplete account response cannot justify replacing credentials."""
+        flow, _, api_cls, api = self.make_flow()
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=None)
+        ]
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": "cannot_connect"}
+        api.try_connection.assert_not_awaited()
+        flow.hass.config_entries.async_update_entry.assert_not_called()
