@@ -1054,3 +1054,42 @@ class TestReauthMissingApiKey:
         assert result["errors"] == {"base": "cannot_connect"}
         api.try_connection.assert_not_awaited()
         flow.hass.config_entries.async_update_entry.assert_not_called()
+
+    async def test_replacement_without_keys_keeps_stored_credentials(self):
+        """A failed SDK renewal cannot erase the entry's usable credentials."""
+        flow, entry, api_cls, api = self.make_flow()
+        original_data = dict(entry.data)
+        api.try_connection.return_value = TryConnectResult(result=False, keys=None)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": "cannot_connect"}
+        api.try_connection.assert_awaited_once_with(ephemeral=False)
+        assert entry.data == original_data
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("error", "form_error"),
+        [
+            (PinCodeError("PIN refused"), "reauth_pin_refused"),
+            (AuthenticationError("Account refused"), "reauth_invalid_auth"),
+            (ClientError("Cloud unavailable"), "cannot_connect"),
+        ],
+        ids=["pin-refused", "account-refused", "cloud-unavailable"],
+    )
+    async def test_renewal_failure_keeps_stored_credentials(self, error, form_error):
+        """Credential and cloud failures leave the existing entry untouched."""
+        flow, entry, api_cls, api = self.make_flow()
+        original_data = dict(entry.data)
+        api.try_connection.side_effect = error
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": form_error}
+        api.try_connection.assert_awaited_once_with(ephemeral=False)
+        assert entry.data == original_data
+        flow.hass.config_entries.async_update_entry.assert_not_called()

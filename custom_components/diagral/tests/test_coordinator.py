@@ -226,6 +226,50 @@ class TestMissingApiKey:
         sleep.assert_not_awaited()
 
     @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            (CONF_SERIAL_ID, None),
+            (CONF_API_KEY, ""),
+            (CONF_API_KEY, None),
+        ],
+        ids=["missing-serial", "empty-key", "missing-key"],
+    )
+    async def test_malformed_stored_key_cannot_trigger_reauth(
+        self, sleep, field, value
+    ):
+        """An incomplete entry cannot prove that the cloud removed its key."""
+        coordinator = self.make_refused_coordinator()
+        coordinator.config_entry.data[field] = value
+        api_cls, account_api = self.account_client(
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["OTHERKEY"])]
+        )
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        sleep.assert_not_awaited()
+
+    async def test_failed_account_lookup_cannot_trigger_reauth(self, sleep):
+        """A 401 followed by an account outage does not prove a missing key."""
+        coordinator = self.make_refused_coordinator()
+        api_cls, account_api = self.account_client([])
+        account_api.get_systems.side_effect = ClientError("Account lookup failed")
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        assert coordinator.last_error == "AuthenticationError"
+        sleep.assert_not_awaited()
+
+    @pytest.mark.parametrize(
         "error",
         [
             AuthenticationError("HTTP 403", status_code=403),
