@@ -278,6 +278,25 @@
         "webhook_no_url": {
             "title": "Aucune adresse pour le webhook Diagral : {entry_title}",
             "description": "Home Assistant ne peut pas recevoir les événements Diagral pour **{entry_title}** : le cloud Diagral a besoin d'une adresse HTTPS accessible depuis Internet, et aucune n'est disponible. Les alertes d'intrusion n'arrivent que par ce biais : le panneau d'alarme ne peut pas passer à *déclenchée* tant que cela dure. Le polling continue de mettre à jour l'état d'armement toutes les 5 minutes.\n\nPour corriger, définissez une URL externe commençant par `https://` dans **Paramètres > Système > Réseau**, ou connectez Home Assistant Cloud avec un abonnement actif. Rechargez ensuite l'intégration Diagral."
+        },
+        "auth_failure": {
+            "title": "Diagral refuse toujours l'accès de {entry_title}",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Diagral refuse l'accès",
+                        "description": "Diagral répond HTTP 401 à **{entry_title}** depuis plusieurs mises à jour d'affilée, alors que sa clé API est toujours listée pour la centrale. Les entités restent indisponibles tant que cela dure.\n\nCauses probables, de la plus fréquente à la moins fréquente :\n- **La clé ou son secret n'est plus accepté.** Renouveler la clé ci-dessous règle le problème.\n- **Le Master (PIN) code a changé.** Mettez-le à jour avec `Reconfigurer` → **Identifiants**.\n- **L'horloge de la machine Home Assistant est fausse.** Diagral refuse les requêtes datées trop loin de sa propre heure : vérifiez que la machine se met à l'heure automatiquement (NTP).\n\nConfirmez pour créer une nouvelle clé API, la vérifier auprès de la centrale, l'enregistrer et recharger l'intégration. L'ancienne clé est supprimée ensuite. Les entités et les options sont conservées."
+                    }
+                },
+                "error": {
+                    "renew_pin_refused": "Diagral a refusé le Master (PIN) code pendant la vérification de la nouvelle clé : aucune clé n'a été conservée. Mettez à jour le PIN avec Reconfigurer → Identifiants, puis réessayez.",
+                    "invalid_auth": "Diagral a refusé le compte enregistré. Mettez-le à jour avec Reconfigurer → Identifiants.",
+                    "cannot_connect": "Impossible de joindre Diagral. Réessayez plus tard."
+                },
+                "abort": {
+                    "entry_removed": "Cette entrée Diagral n'existe plus."
+                }
+            }
         }
     },
     "exceptions": {

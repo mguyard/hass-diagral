@@ -278,6 +278,25 @@
         "webhook_no_url": {
             "title": "No address for the Diagral webhook: {entry_title}",
             "description": "Home Assistant cannot receive Diagral events for **{entry_title}**: the Diagral cloud needs an HTTPS address reachable from the internet, and none is available. Intrusion alerts only arrive this way: the alarm panel cannot show *triggered* while this lasts. Polling still updates the arming state every 5 minutes.\n\nTo fix it, set an external URL starting with `https://` in **Settings > System > Network**, or connect Home Assistant Cloud with an active subscription. Then reload the Diagral integration."
+        },
+        "auth_failure": {
+            "title": "Diagral keeps refusing the access of {entry_title}",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Diagral refuses the access",
+                        "description": "Diagral answers HTTP 401 to **{entry_title}** for several updates in a row, although its API key is still listed for the central. The entities stay unavailable while this lasts.\n\nLikely causes, from the most frequent:\n- **The key or its secret is no longer accepted.** Renewing the key below fixes it.\n- **The Master (PIN) code changed.** Update it with `Reconfigure` → **Credentials**.\n- **The clock of the Home Assistant host is wrong.** Diagral refuses requests dated too far from its own time: check that the host sets its time automatically (NTP).\n\nConfirm to create a new API key, check it against the central, save it and reload the integration. The previous key is deleted afterwards. Entities and options are kept."
+                    }
+                },
+                "error": {
+                    "renew_pin_refused": "Diagral refused the Master (PIN) code while checking the new key, so no key was kept. Update the PIN with Reconfigure → Credentials, then try again.",
+                    "invalid_auth": "Diagral refused the stored account. Update it with Reconfigure → Credentials.",
+                    "cannot_connect": "Could not reach Diagral. Try again later."
+                },
+                "abort": {
+                    "entry_removed": "This Diagral entry no longer exists."
+                }
+            }
         }
     },
     "exceptions": {

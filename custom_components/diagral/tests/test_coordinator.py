@@ -53,6 +53,11 @@ def make_coordinator(data=OLD_DATA):
     coordinator.api.get_system_status = AsyncMock(return_value=MagicMock())
     coordinator.api.get_anomalies = AsyncMock(return_value={})
     coordinator._update_device_info = AsyncMock()
+    coordinator.hass = MagicMock()
+    coordinator.hass.data = {}
+    coordinator.config_entry = SimpleNamespace(
+        entry_id="entry1", title="fake home (FAKECENTRAL01)", data={}
+    )
     return coordinator
 
 
@@ -137,12 +142,14 @@ class TestMissingApiKey:
         """Return a refused read for an entry with a stored key."""
         coordinator = make_coordinator()
         coordinator.config_entry = SimpleNamespace(
+            entry_id="entry1",
+            title="fake home (FAKECENTRAL01)",
             data={
                 CONF_SERIAL_ID: "FAKECENTRAL01",
                 CONF_USERNAME: "user@example.com",
                 CONF_PASSWORD: "PASSWORD",
                 CONF_API_KEY: "STOREDAPIKEY",
-            }
+            },
         )
         coordinator.api.session = object()
         coordinator.api.get_system_status.side_effect = AuthenticationError(
@@ -291,6 +298,99 @@ class TestMissingApiKey:
 
         api_cls.assert_not_called()
         sleep.assert_not_awaited()
+
+
+@pytest.fixture
+def streak():
+    """Record the calls that count refusals or end their streak."""
+    with (
+        patch("custom_components.diagral.coordinator.record_auth_failure") as record,
+        patch("custom_components.diagral.coordinator.clear_auth_failures") as clear,
+    ):
+        yield SimpleNamespace(record=record, clear=clear)
+
+
+class TestAuthFailureStreak:
+    """Refusals that a renewal may fix are counted; a success ends them."""
+
+    @staticmethod
+    async def refresh(coordinator, systems=None, lookup_error=None):
+        """Run one refresh whose account lookup answers systems or fails."""
+        api_cls, account_api = TestMissingApiKey.account_client(systems or [])
+        if lookup_error is not None:
+            account_api.get_systems.side_effect = lookup_error
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises((UpdateFailed, ConfigEntryAuthFailed)) as raised,
+        ):
+            await coordinator._async_update_data()
+        return raised.value
+
+    @pytest.mark.parametrize(
+        ("systems", "lookup_error"),
+        [
+            (
+                [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["STOREDAPIKEY"])],
+                None,
+            ),
+            (None, ClientError("Account lookup failed")),
+        ],
+        ids=["key-still-listed", "list-unreadable"],
+    )
+    async def test_refusal_with_a_doubtful_key_is_counted(
+        self, sleep, streak, systems, lookup_error
+    ):
+        """The key may be fine or not: count the refusal toward the repair."""
+        coordinator = TestMissingApiKey.make_refused_coordinator()
+
+        error = await self.refresh(coordinator, systems, lookup_error)
+
+        assert isinstance(error, UpdateFailed)
+        streak.record.assert_called_once_with(
+            coordinator.hass, coordinator.config_entry
+        )
+        streak.clear.assert_not_called()
+
+    async def test_absent_key_hands_over_to_reauthentication(self, sleep, streak):
+        """Home Assistant raises its own repair: ours is withdrawn."""
+        coordinator = TestMissingApiKey.make_refused_coordinator()
+
+        error = await self.refresh(
+            coordinator,
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["OTHERKEY"])],
+        )
+
+        assert isinstance(error, ConfigEntryAuthFailed)
+        streak.clear.assert_called_once_with(coordinator.hass, "entry1")
+        streak.record.assert_not_called()
+
+    async def test_success_ends_the_streak(self, sleep, streak):
+        """A successful read withdraws the repair."""
+        coordinator = make_coordinator()
+
+        await coordinator._async_update_data()
+
+        streak.clear.assert_called_once_with(coordinator.hass, "entry1")
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            TimeoutError(),
+            ServerError("HTTP 500"),
+            AuthenticationError("HTTP 403", status_code=403),
+        ],
+        ids=["timeout", "server-error", "forbidden"],
+    )
+    async def test_other_failures_leave_the_streak(self, sleep, streak, error):
+        """Neither counted nor ended: they say nothing about the credentials."""
+        coordinator = make_coordinator()
+        coordinator.api.get_system_status.side_effect = error
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        streak.record.assert_not_called()
+        streak.clear.assert_not_called()
 
 
 class TestDeadlines:

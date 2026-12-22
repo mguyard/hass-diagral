@@ -103,6 +103,16 @@ If Diagral rejects the stored API key with HTTP 401, Home Assistant checks the k
 
 If the key is still listed, the list cannot be read, or the error concerns the PIN or Diagral Cloud, the integration keeps retrying as before. Renewing the key from `Reconfigure` stays possible at any time.
 
+### Repair when Diagral keeps refusing the key
+
+If Diagral answers HTTP 401 three updates in a row, over at least 10 minutes, while the key is still listed, a repair appears in **Settings > System > Repairs** and a warning is written in the logs. The entities stay unavailable while this lasts. The repair lists the likely causes:
+
+- the key or its secret is no longer accepted: open the repair and confirm to renew the key, as above;
+- the Master (PIN) code changed: update it with `Reconfigure`, then **Credentials**;
+- the clock of the Home Assistant host is wrong: Diagral refuses requests dated too far from its own time, so check that the host sets its time automatically (NTP).
+
+The repair disappears at the first successful update, when Home Assistant asks for re-authentication instead, when the integration is disabled or removed, and when Home Assistant restarts.
+
 ## Manage the API Keys
 
 Every setup of the integration, and every renewal, creates an API key. Keys that nothing uses anymore can pile up on your central. To delete some:

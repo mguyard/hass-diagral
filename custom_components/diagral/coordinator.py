@@ -30,6 +30,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 import homeassistant.util.dt as dt_util
 
+from .auth_failures import clear_auth_failures, record_auth_failure
 from .const import (
     BRAND,
     CONF_API_KEY,
@@ -158,12 +159,17 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
                         )
                         is False
                     ):
+                        # Home Assistant raises its own repair for a reauth
+                        clear_auth_failures(self.hass, self.config_entry.entry_id)
                         raise ConfigEntryAuthFailed(
                             "The stored Diagral API key is absent from the central"
                         ) from err
+                # The key may still work or not: a renewal may fix it
+                record_auth_failure(self.hass, self.config_entry)
             raise UpdateFailed(f"Error communicating with API: {err}") from err
 
         self.last_success = dt_util.utcnow()
+        clear_auth_failures(self.hass, self.config_entry.entry_id)
         self.last_error = None
 
         if updated_data is None:

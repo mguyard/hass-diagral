@@ -28,6 +28,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
+from .auth_failures import DATA_AUTH_FAILURES
 from .const import (
     CONF_API_KEY,
     CONF_PIN_CODE,
@@ -39,8 +40,10 @@ from .const import (
     DIAGRAL_REQUEST_TIMEOUT,
     DIAGRAL_VENDOR,
     DOMAIN,
+    ENTRY_ISSUES,
     HA_CLOUD_DOMAIN,
     INTERACTIVE_REQUEST_TIMEOUT,
+    ISSUE_AUTH_FAILURE,
     ISSUE_WEBHOOK_NO_URL,
     ISSUE_WEBHOOK_OWNED_ELSEWHERE,
     ISSUE_WEBHOOK_REGISTRATION_FAILED,
@@ -192,19 +195,23 @@ def _issue_id(issue: str, entry: DiagralConfigEntry) -> str:
     return f"{issue}_{entry.entry_id}"
 
 
-def _delete_issues(hass: HomeAssistant, entry_id: str) -> None:
-    """Delete the webhook repair issues of a config entry."""
-    for issue in WEBHOOK_ISSUES:
+def _delete_issues(
+    hass: HomeAssistant, entry_id: str, issues: tuple[str, ...] = ENTRY_ISSUES
+) -> None:
+    """Delete repair issues of a config entry, all of them by default."""
+    for issue in issues:
         ir.async_delete_issue(hass, DOMAIN, f"{issue}_{entry_id}")
+    if ISSUE_AUTH_FAILURE in issues:
+        hass.data.get(DATA_AUTH_FAILURES, {}).pop(entry_id, None)
 
 
 def _delete_orphan_issues(hass: HomeAssistant) -> None:
-    """Delete the webhook repair issues whose config entry no longer exists."""
+    """Delete the repair issues whose config entry no longer exists."""
     entry_ids = {entry.entry_id for entry in hass.config_entries.async_entries(DOMAIN)}
     for domain, issue_id in list(ir.async_get(hass).issues):
         if domain != DOMAIN:
             continue
-        for issue in WEBHOOK_ISSUES:
+        for issue in ENTRY_ISSUES:
             prefix = f"{issue}_"
             if issue_id.startswith(prefix) and issue_id[len(prefix) :] not in entry_ids:
                 ir.async_delete_issue(hass, DOMAIN, issue_id)
@@ -417,7 +424,7 @@ async def register_webhook(
         return None
 
     _remember_subscription(hass, entry, webhook_url, webhook_id)
-    _delete_issues(hass, entry.entry_id)
+    _delete_issues(hass, entry.entry_id, WEBHOOK_ISSUES)
     _LOGGER.info("Webhook successfully registered for %s", entry.title)
     return webhook_id
 

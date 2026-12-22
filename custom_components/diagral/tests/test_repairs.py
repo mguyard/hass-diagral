@@ -4,10 +4,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.diagral import WebhookUnavailable
 from custom_components.diagral.repairs import (
+    AuthFailureFlow,
     RetryWebhookFlow,
     TakeOverWebhookFlow,
     async_create_fix_flow,
 )
+from pydiagral.exceptions import AuthenticationError, DiagralAPIError, PinCodeError
 import pytest
 
 from homeassistant.config_entries import ConfigEntryState
@@ -207,3 +209,82 @@ async def test_retry_flow_still_asks_for_confirmation_only():
 
     assert result["type"] == "form"
     assert result["step_id"] == "confirm"
+
+
+def make_auth_flow(entry: MagicMock | None) -> AuthFailureFlow:
+    """Return the lasting-401 fix flow bound to a hass holding the entry."""
+    flow = AuthFailureFlow("entry1")
+    flow.hass = MagicMock()
+    flow.hass.config_entries.async_get_entry.return_value = entry
+    flow.handler = "diagral"
+    flow.context = {"issue_id": "auth_failure_entry1"}
+    flow.flow_id = "flow"
+    return flow
+
+
+async def test_lasting_refusal_gets_the_renewal_flow():
+    """The lasting-401 issue is fixed by renewing the API key."""
+    flow = await async_create_fix_flow(
+        MagicMock(), "auth_failure_entry1", {"entry_id": "entry1"}
+    )
+    assert isinstance(flow, AuthFailureFlow)
+
+
+async def test_renewal_flow_explains_before_acting():
+    """Opening the repair shows the causes; nothing is renewed yet."""
+    entry = MagicMock(title="fake home (FAKECENTRAL01)")
+    renew = AsyncMock()
+    with patch("custom_components.diagral.repairs.async_renew_api_key", renew):
+        result = await make_auth_flow(entry).async_step_init()
+
+    assert result["type"] == "form"
+    assert result["step_id"] == "confirm"
+    assert result["description_placeholders"]["entry_title"] == entry.title
+    renew.assert_not_awaited()
+
+
+async def test_confirming_renews_and_closes_the_repair():
+    """A renewed key ends the streak; finishing the flow deletes the issue."""
+    entry = MagicMock(entry_id="entry1")
+    flow = make_auth_flow(entry)
+    renew = AsyncMock()
+    with (
+        patch("custom_components.diagral.repairs.async_renew_api_key", renew),
+        patch("custom_components.diagral.repairs.clear_auth_failures") as clear,
+    ):
+        result = await flow.async_step_confirm({})
+
+    renew.assert_awaited_once_with(flow.hass, entry)
+    clear.assert_called_once_with(flow.hass, "entry1")
+    assert result["type"] == "create_entry"
+
+
+@pytest.mark.parametrize(
+    ("error", "key"),
+    [
+        (PinCodeError("refused", status_code=401), "renew_pin_refused"),
+        (AuthenticationError("refused", status_code=401), "invalid_auth"),
+        (DiagralAPIError("down"), "cannot_connect"),
+    ],
+    ids=["pin-refused", "account-refused", "cloud-error"],
+)
+async def test_failed_renewal_keeps_the_repair(error, key):
+    """The repair stays, with the reason, so the user can act and retry."""
+    flow = make_auth_flow(MagicMock(title="fake home (FAKECENTRAL01)"))
+    with patch(
+        "custom_components.diagral.repairs.async_renew_api_key",
+        AsyncMock(side_effect=error),
+    ):
+        result = await flow.async_step_confirm({})
+
+    assert result["type"] == "form"
+    assert result["step_id"] == "confirm"
+    assert result["errors"] == {"base": key}
+
+
+async def test_renewal_aborts_when_the_entry_is_gone():
+    """A repair outliving its entry cannot renew anything."""
+    result = await make_auth_flow(None).async_step_confirm({})
+
+    assert result["type"] == "abort"
+    assert result["reason"] == "entry_removed"
