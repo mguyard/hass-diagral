@@ -86,6 +86,14 @@ Please check your Home Assistant logs to ensure there are no errors related to t
 [![Open your Home Assistant instance and view your Home Assistant logs.](https://my.home-assistant.io/badges/logs.svg)](https://my.home-assistant.io/redirect/logs/?)
 </Success>
 
+## Recover a Missing API Key
+
+If Diagral rejects the stored API key with HTTP 401, Home Assistant checks the key list for that central separately. It offers to renew the key only when that list confirms the stored key is absent.
+
+Confirm the prompt in Home Assistant to create a replacement key. The integration checks the new key against your central, saves it to the existing entry, and reloads the integration, including its webhook setup. No key is created before you confirm, and no SMS code is needed.
+
+If the key is still listed, the systems cannot be checked, or the error concerns the PIN or Diagral Cloud, the existing error handling applies.
+
 ## Options
 
 You can customize your integration experience through various options.

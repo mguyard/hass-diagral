@@ -60,6 +60,7 @@ from .const import (
     SERIAL_GUIDE_URL,
     SERIAL_IMAGE_URL,
 )
+from .coordinator import stored_key_is_listed
 from .models import AccountInfoData, DiagralOptionsData, ValidateConnectionData
 
 _LOGGER = logging.getLogger(__name__)
@@ -490,6 +491,92 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
                 "options_url": "https://docs.page/mguyard/hass-diagral/integration/setup#options"
             },
             last_step=True,
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Ask the user before replacing a missing API key."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Recheck the key and renew it for the same central after confirmation."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            entry = self._get_reauth_entry()
+            serial_id = entry.data[CONF_SERIAL_ID]
+            stored_key = entry.data[CONF_API_KEY]
+            try:
+                async with DiagralAPI(
+                    username=entry.data[CONF_USERNAME],
+                    password=entry.data[CONF_PASSWORD],
+                    serial_id=serial_id,
+                    pincode=entry.data[CONF_PIN_CODE],
+                    request_timeout=INTERACTIVE_REQUEST_TIMEOUT,
+                    session=async_get_clientsession(self.hass),
+                    vendor=DIAGRAL_VENDOR,
+                ) as diagral:
+                    systems = await diagral.get_systems()
+                    if not any(
+                        isinstance(system.serial_id, str)
+                        and system.serial_id.casefold() == serial_id.casefold()
+                        for system in systems
+                    ):
+                        errors["base"] = "central_not_found"
+                    else:
+                        key_listed = stored_key_is_listed(
+                            systems, serial_id, stored_key
+                        )
+                        if key_listed is None:
+                            errors["base"] = "cannot_connect"
+                        elif key_listed:
+                            # The account still lists the key. Test the original
+                            # failing read before treating this repair as stale.
+                            try:
+                                async with DiagralAPI(
+                                    username=entry.data[CONF_USERNAME],
+                                    password=entry.data[CONF_PASSWORD],
+                                    serial_id=serial_id,
+                                    apikey=stored_key,
+                                    secret_key=entry.data[CONF_SECRET_KEY],
+                                    pincode=entry.data[CONF_PIN_CODE],
+                                    request_timeout=INTERACTIVE_REQUEST_TIMEOUT,
+                                    session=async_get_clientsession(self.hass),
+                                    vendor=DIAGRAL_VENDOR,
+                                ) as saved_api:
+                                    await saved_api.get_configuration()
+                                    await saved_api.get_system_status()
+                            except DiagralAPIError:
+                                errors["base"] = "key_still_listed"
+                            else:
+                                return self.async_update_reload_and_abort(entry)
+                        else:
+                            # The SDK validates the replacement and central status
+                            # before returning its new credentials.
+                            result = await diagral.try_connection(ephemeral=False)
+                            if result.keys is None:
+                                errors["base"] = "cannot_connect"
+                            else:
+                                return self.async_update_reload_and_abort(
+                                    entry,
+                                    data_updates={
+                                        CONF_API_KEY: result.keys.api_key,
+                                        CONF_SECRET_KEY: result.keys.secret_key,
+                                    },
+                                )
+            except PinCodeError:
+                errors["base"] = "reauth_pin_refused"
+            except AuthenticationError:
+                errors["base"] = "reauth_invalid_auth"
+            except DiagralAPIError:
+                errors["base"] = "cannot_connect"
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({}),
+            errors=errors,
         )
 
     async def async_step_reconfigure(

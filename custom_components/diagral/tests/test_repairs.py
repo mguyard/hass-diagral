@@ -19,7 +19,8 @@ def make_flow(entry: MagicMock | None) -> TakeOverWebhookFlow:
     flow.hass = MagicMock()
     flow.hass.config_entries.async_get_entry.return_value = entry
     flow.handler = "diagral"
-    flow.issue_id = "webhook_owned_elsewhere_entry1"
+    # The flow manager supplies the issue ID through its context.
+    flow.context = {"issue_id": "webhook_owned_elsewhere_entry1"}
     flow.flow_id = "flow"
     return flow
 
@@ -88,7 +89,7 @@ def make_retry_flow(entry: MagicMock | None) -> RetryWebhookFlow:
     flow.hass = MagicMock()
     flow.hass.config_entries.async_get_entry.return_value = entry
     flow.handler = "diagral"
-    flow.issue_id = "webhook_registration_failed_entry1"
+    flow.context = {"issue_id": "webhook_registration_failed_entry1"}
     flow.flow_id = "flow"
     return flow
 
