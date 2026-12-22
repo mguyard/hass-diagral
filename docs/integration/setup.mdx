@@ -86,12 +86,28 @@ Please check your Home Assistant logs to ensure there are no errors related to t
 [![Open your Home Assistant instance and view your Home Assistant logs.](https://my.home-assistant.io/badges/logs.svg)](https://my.home-assistant.io/redirect/logs/?)
 </Success>
 
+## Reconfigure the Integration
+
+Go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon and select `Reconfigure`. A menu asks what you want to change:
+
+<Image src="/images/reconfigure-menu.png" alt="Reconfigure menu" />
+
+| Choice | What it does | When to use it |
+|---|---|---|
+| **Credentials** | Updates the e-mail address, the password or the Master (PIN) code of the entry. A field left empty keeps the stored value. | You changed your Diagral password or PIN code. |
+| **Renew the API key** | Creates a new API key for this central, checks it, switches the entry to it and deletes the previous one. See [Renew the API Key](/integration/setup#renew-the-api-key). | Diagral rejects the key (HTTP 401), or you want a fresh key. |
+| **Manage API keys** | Lists the other API keys of this central and deletes the ones you tick. See [Manage the API Keys](/integration/setup#manage-the-api-keys). | Keys piled up after several setups or renewals. |
+
+Each choice keeps the entry, its entities, options and automations.
+
 ## Renew the API Key
 
 The integration talks to Diagral with an API key it created for your central during setup. If Diagral stops accepting that key, for example after keys were deleted or invalidated on the Diagral side, renew it without removing the integration:
 
-1. Go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon and select `Reconfigure`.
+1. Open [`Reconfigure`](/integration/setup#reconfigure-the-integration).
 2. Choose **Renew the API key**, then confirm.
+
+<Image src="/images/reconfigure-renew-api-key.png" alt="Renew the API key" />
 
 The integration creates a new key and checks it against your central. Then it saves the key to the existing entry and reloads the integration, webhook included. The previous key is deleted last: if Diagral cannot delete it, for example because it is already gone, the integration only logs a warning. Entities, options and automations are kept.
 
@@ -110,7 +126,7 @@ The password is only used to manage API keys: changing it on the Diagral side do
 
 ### Repair when Diagral keeps refusing the key
 
-If Diagral answers HTTP 401 three updates in a row, over at least 10 minutes, while the key is still listed, a repair appears in **Settings > System > Repairs** and a warning is written in the logs. The entities stay unavailable while this lasts. The repair lists the likely causes:
+If Diagral answers HTTP 401 three updates in a row while the key is still listed (about 10 minutes, as the integration polls every 5 minutes), a repair appears in **Settings > System > Repairs** and a warning is written in the logs. The entities stay unavailable while this lasts. The repair lists the likely causes:
 
 - the key or its secret is no longer accepted: open the repair and confirm to renew the key, as above;
 - the Master (PIN) code changed: update it with `Reconfigure`, then **Credentials**;
@@ -124,9 +140,15 @@ The repair disappears at the first successful update, when Home Assistant asks f
 
 Every setup of the integration, and every renewal, creates an API key. Keys that nothing uses anymore can pile up on your central. To delete some:
 
-1. Go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon and select `Reconfigure`.
+1. Open [`Reconfigure`](/integration/setup#reconfigure-the-integration).
 2. Choose **Manage API keys**.
 3. Tick the keys to delete, or tick the option that deletes every key except this entry's, then confirm.
+
+<Image src="/images/reconfigure-manage-api-keys.png" alt="Manage API keys" />
+
+A last screen lists the keys about to be deleted and asks for confirmation.
+
+<Image src="/images/reconfigure-delete-api-keys.png" alt="Confirm the deletion of API keys" />
 
 Keys are shown only by their last 4 characters. The key this entry uses is named in the description and cannot be ticked. If Diagral no longer lists it, the form says so: renew it first.
 
