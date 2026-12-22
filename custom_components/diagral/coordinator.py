@@ -148,6 +148,12 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
                         vendor=DIAGRAL_VENDOR,
                     ) as account_api:
                         systems = await account_api.get_systems()
+                except AuthenticationError as account_err:
+                    # The password is refused too: only the user can fix it
+                    clear_auth_failures(self.hass, self.config_entry.entry_id)
+                    raise ConfigEntryAuthFailed(
+                        "Diagral refused the stored account"
+                    ) from account_err
                 except DiagralAPIError:
                     pass
                 else:

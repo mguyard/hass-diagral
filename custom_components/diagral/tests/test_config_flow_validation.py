@@ -948,7 +948,7 @@ class TestReauthMissingApiKey:
 
         assert result["type"] == "form"
         assert result["step_id"] == "reauth_confirm"
-        assert form_fields(result) == set()
+        assert form_fields(result) == {CONF_PASSWORD, CONF_PIN_CODE}
         assert all(
             secret not in str(result)
             for secret in ("secret", "1234", "OLDAPIKEY", "OLDSECRETKEY")
@@ -1079,9 +1079,12 @@ class TestReauthMissingApiKey:
     @pytest.mark.parametrize(
         ("error", "form_error"),
         [
-            (PinCodeError("PIN refused"), "reauth_pin_refused"),
-            (AuthenticationError("Account refused"), "reauth_invalid_auth"),
-            (ClientError("Cloud unavailable"), "cannot_connect"),
+            (PinCodeError("PIN refused"), {CONF_PIN_CODE: "reauth_pin_refused"}),
+            (
+                AuthenticationError("Account refused"),
+                {CONF_PASSWORD: "reauth_invalid_auth"},
+            ),
+            (ClientError("Cloud unavailable"), {"base": "cannot_connect"}),
         ],
         ids=["pin-refused", "account-refused", "cloud-unavailable"],
     )
@@ -1095,10 +1098,88 @@ class TestReauthMissingApiKey:
             result = await flow.async_step_reauth_confirm({})
 
         assert result["step_id"] == "reauth_confirm"
-        assert result["errors"] == {"base": form_error}
+        assert result["errors"] == form_error
         api.try_connection.assert_awaited_once_with(ephemeral=False)
         assert entry.data == original_data
         flow.hass.config_entries.async_update_entry.assert_not_called()
+
+
+class TestReauthCredentials:
+    """Reauthentication also takes a new password or PIN."""
+
+    async def test_new_password_and_pin_are_used_and_saved(self):
+        """Typed values replace the stored ones, with the renewed key."""
+        flow, entry, api_cls, _ = TestReauthMissingApiKey.make_flow()
+        original_data = dict(entry.data)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm(
+                {CONF_PASSWORD: "NEWPASSWORD", CONF_PIN_CODE: "8642"}
+            )
+
+        assert result["reason"] == "reauth_successful"
+        assert api_cls.call_args.kwargs["password"] == "NEWPASSWORD"
+        assert api_cls.call_args.kwargs["pincode"] == "8642"
+        updated = flow.hass.config_entries.async_update_entry.call_args.kwargs
+        assert updated["data"] == {
+            **original_data,
+            CONF_PASSWORD: "NEWPASSWORD",
+            CONF_PIN_CODE: "8642",
+            CONF_API_KEY: "NEWAPIKEY",
+            CONF_SECRET_KEY: "NEWSECRETKEY",
+        }
+
+    async def test_new_password_is_saved_when_the_key_still_works(self):
+        """No key is created, but the corrected password is kept."""
+        flow, entry, api_cls, api = TestReauthMissingApiKey.make_flow()
+        original_data = dict(entry.data)
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=["OLDAPIKEY"])
+        ]
+        TestReauthMissingApiKey.add_signed_client(api_cls)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm(
+                {CONF_PASSWORD: "NEWPASSWORD"}
+            )
+
+        assert result["reason"] == "reauth_successful"
+        api.try_connection.assert_not_awaited()
+        updated = flow.hass.config_entries.async_update_entry.call_args.kwargs
+        assert updated["data"] == {**original_data, CONF_PASSWORD: "NEWPASSWORD"}
+
+    async def test_malformed_pin_is_refused_before_any_call(self):
+        """A PIN that is not only digits never reaches Diagral."""
+        flow, _, api_cls, _ = TestReauthMissingApiKey.make_flow()
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({CONF_PIN_CODE: "12a4"})
+
+        assert result["errors"] == {CONF_PIN_CODE: "invalid_pin"}
+        api_cls.assert_not_called()
+
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_fields_are_translated(self, language):
+        """Both fields are named and say that empty keeps the stored value."""
+        step = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )["config"]["step"]["reauth_confirm"]
+        assert set(step["data"]) == {CONF_PASSWORD, CONF_PIN_CODE}
+        assert set(step["data_description"]) == {CONF_PASSWORD, CONF_PIN_CODE}
+
+    async def test_secrets_are_never_sent_back_to_the_form(self):
+        """After an error, the typed password and PIN are not shown again."""
+        flow, _, api_cls, api = TestReauthMissingApiKey.make_flow()
+        api.get_systems.side_effect = AuthenticationError("Account refused")
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm(
+                {CONF_PASSWORD: "TYPEDPASSWORD", CONF_PIN_CODE: "8642"}
+            )
+
+        assert result["errors"] == {CONF_PASSWORD: "reauth_invalid_auth"}
+        assert "TYPEDPASSWORD" not in str(result)
+        assert "8642" not in str(result)
 
 
 def _flow_strings(pattern: str) -> set[str]:

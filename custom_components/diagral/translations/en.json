@@ -17,13 +17,13 @@
             "central_not_found": "This central is no longer available to the Diagral account.",
             "key_still_listed": "The saved API key is still listed, but access is failing. Check the saved secret or PIN, or retry later. No replacement key was created.",
             "invalid_auth": "Invalid authentication",
-            "reauth_invalid_auth": "Diagral refused the saved account credentials. Update them using Reconfigure, then retry this repair.",
+            "reauth_invalid_auth": "Diagral refused this password. Type the current password of the Diagral account.",
             "invalid_email": "Please enter a valid email address.",
             "invalid_alarmpanel_code": "Invalid Alarm Panel Code. Alarm Panel Code must contain only digits (4 or more).",
             "missing_alarmpanel_code": "Alarm Panel Code is required when you set the action type to something other than `Never`.",
             "invalid_pin": "Invalid Master (PIN) code. Master (PIN) code must contain only digits.",
             "pin_refused": "Diagral refused the Master (PIN) code for this central. Check it and enter it again.",
-            "reauth_pin_refused": "The new key was validated, but the central rejected the status read. Check the saved PIN using Reconfigure, then retry this repair.",
+            "reauth_pin_refused": "Diagral refused the Master (PIN) code for this central. Type the current one.",
             "unknown": "Unexpected error",
             "renew_pin_refused": "Diagral refused the Master (PIN) code while checking the new key, so no key was kept. Update the PIN with Credentials, then try again.",
             "no_api_key_selected": "Choose at least one key, or tick the option to delete every other key.",
@@ -102,7 +102,15 @@
             },
             "reauth_confirm": {
                 "title": "Restore Diagral access",
-                "description": "The saved API key is no longer listed for this central in your Diagral account. Confirm to create and verify a replacement key, then reload this integration. The existing configuration and entities will be kept."
+                "description": "Diagral refused the access of this entry: its API key is no longer listed for this central, or the Diagral account password was refused.\n\nIf the password or the Master (PIN) code changed, type the new one; leave a field empty to keep the stored value. Confirm to check the account, create and verify a replacement key if the stored one is missing, then reload the integration. The configuration and entities are kept.",
+                "data": {
+                    "password": "Password",
+                    "pin_code": "Diagral Master (PIN) Code (numbers only, e.g. 1234)"
+                },
+                "data_description": {
+                    "password": "Leave empty to keep the current value.",
+                    "pin_code": "Leave empty to keep the current value."
+                }
             },
             "options": {
                 "title": "Options",

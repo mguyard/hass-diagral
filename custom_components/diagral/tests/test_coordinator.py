@@ -351,6 +351,18 @@ class TestAuthFailureStreak:
         )
         streak.clear.assert_not_called()
 
+    async def test_refused_account_hands_over_to_reauthentication(self, sleep, streak):
+        """Key and password both refused: only a new password can fix it."""
+        coordinator = TestMissingApiKey.make_refused_coordinator()
+
+        error = await self.refresh(
+            coordinator, lookup_error=AuthenticationError("Login", status_code=401)
+        )
+
+        assert isinstance(error, ConfigEntryAuthFailed)
+        streak.clear.assert_called_once_with(coordinator.hass, "entry1")
+        streak.record.assert_not_called()
+
     async def test_absent_key_hands_over_to_reauthentication(self, sleep, streak):
         """Home Assistant raises its own repair: ours is withdrawn."""
         coordinator = TestMissingApiKey.make_refused_coordinator()

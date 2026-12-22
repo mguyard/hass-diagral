@@ -513,18 +513,32 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Recheck the key and renew it for the same central after confirmation."""
+        """Recheck the key and renew it for the same central after confirmation.
+
+        A new password or PIN may be typed; left empty, the stored one is kept.
+        """
         errors: dict[str, str] = {}
-        if user_input is not None:
+        typed_pin = (user_input or {}).get(CONF_PIN_CODE)
+        if typed_pin and not is_valid_pin(typed_pin):
+            errors[CONF_PIN_CODE] = "invalid_pin"
+        if user_input is not None and not errors:
             entry = self._get_reauth_entry()
             serial_id = entry.data[CONF_SERIAL_ID]
             stored_key = entry.data[CONF_API_KEY]
+            password = user_input.get(CONF_PASSWORD) or entry.data[CONF_PASSWORD]
+            pin_code = user_input.get(CONF_PIN_CODE) or entry.data[CONF_PIN_CODE]
+            # Only what the user changed is written back
+            credential_updates = {
+                key: value
+                for key, value in ((CONF_PASSWORD, password), (CONF_PIN_CODE, pin_code))
+                if value != entry.data[key]
+            }
             try:
                 async with DiagralAPI(
                     username=entry.data[CONF_USERNAME],
-                    password=entry.data[CONF_PASSWORD],
+                    password=password,
                     serial_id=serial_id,
-                    pincode=entry.data[CONF_PIN_CODE],
+                    pincode=pin_code,
                     request_timeout=INTERACTIVE_REQUEST_TIMEOUT,
                     session=async_get_clientsession(self.hass),
                     vendor=DIAGRAL_VENDOR,
@@ -548,11 +562,11 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
                             try:
                                 async with DiagralAPI(
                                     username=entry.data[CONF_USERNAME],
-                                    password=entry.data[CONF_PASSWORD],
+                                    password=password,
                                     serial_id=serial_id,
                                     apikey=stored_key,
                                     secret_key=entry.data[CONF_SECRET_KEY],
-                                    pincode=entry.data[CONF_PIN_CODE],
+                                    pincode=pin_code,
                                     request_timeout=INTERACTIVE_REQUEST_TIMEOUT,
                                     session=async_get_clientsession(self.hass),
                                     vendor=DIAGRAL_VENDOR,
@@ -562,6 +576,10 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
                             except DiagralAPIError:
                                 errors["base"] = "key_still_listed"
                             else:
+                                if credential_updates:
+                                    return self.async_update_reload_and_abort(
+                                        entry, data_updates=credential_updates
+                                    )
                                 return self.async_update_reload_and_abort(entry)
                         else:
                             # The SDK validates the replacement and central status
@@ -573,20 +591,27 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
                                 return self.async_update_reload_and_abort(
                                     entry,
                                     data_updates={
+                                        **credential_updates,
                                         CONF_API_KEY: result.keys.api_key,
                                         CONF_SECRET_KEY: result.keys.secret_key,
                                     },
                                 )
             except PinCodeError:
-                errors["base"] = "reauth_pin_refused"
+                errors[CONF_PIN_CODE] = "reauth_pin_refused"
             except AuthenticationError:
-                errors["base"] = "reauth_invalid_auth"
+                errors[CONF_PASSWORD] = "reauth_invalid_auth"
             except DiagralAPIError:
                 errors["base"] = "cannot_connect"
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({}),
+            # Never sent back to the browser; left empty, they are kept
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_PASSWORD): SECRET_SELECTOR,
+                    vol.Optional(CONF_PIN_CODE): SECRET_SELECTOR,
+                }
+            ),
             errors=errors,
         )
 

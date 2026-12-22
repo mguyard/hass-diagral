@@ -97,11 +97,16 @@ The integration creates a new key and checks it against your central. Then it sa
 
 If Diagral refuses the Master (PIN) code while checking the new key, no key is kept: update the PIN with **Credentials** first.
 
-### Automatic detection of a missing key
+### Re-authentication
 
-If Diagral rejects the stored API key with HTTP 401, Home Assistant checks the key list of that central separately. When that list confirms the stored key is absent, Home Assistant shows a re-authentication request for the integration. Confirm it to create a replacement key the same way. No key is created before you confirm, and no SMS code is needed.
+If Diagral rejects the stored API key with HTTP 401, Home Assistant checks the key list of that central with your account. It asks you to re-authenticate the integration when:
 
-If the key is still listed, the list cannot be read, or the error concerns the PIN or Diagral Cloud, the integration keeps retrying as before. Renewing the key from `Reconfigure` stays possible at any time.
+- the list confirms the stored key is absent, or
+- Diagral refuses the account password itself.
+
+Open the request, type the new password or Master (PIN) code if they changed (leave a field empty to keep the stored value), and confirm. If the stored key is missing, a replacement is created and checked the same way. No key is created before you confirm, and no SMS code is needed.
+
+The password is only used to manage API keys: changing it on the Diagral side does not stop the integration while its key works.
 
 ### Repair when Diagral keeps refusing the key
 
@@ -111,7 +116,7 @@ If Diagral answers HTTP 401 three updates in a row, over at least 10 minutes, wh
 - the Master (PIN) code changed: update it with `Reconfigure`, then **Credentials**;
 - the clock of the Home Assistant host is wrong: Diagral refuses requests dated too far from its own time, so check that the host sets its time automatically (NTP).
 
-The repair disappears at the first successful update, when Home Assistant asks for re-authentication instead, when the integration is disabled or removed, and when Home Assistant restarts.
+The repair disappears at the first successful update, when Home Assistant asks for [re-authentication](/integration/setup#re-authentication) instead, when the integration is disabled or removed, and when Home Assistant restarts.
 
 ## Manage the API Keys
 
