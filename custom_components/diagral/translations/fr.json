@@ -2,6 +2,7 @@
     "config": {
         "abort": {
             "already_configured": "L'appareil est déjà configuré",
+            "api_key_renewed": "Une nouvelle clé API est utilisée et la précédente a été supprimée.",
             "no_changes": "Aucun changement de configuration détecté.",
             "reauth_successful": "L'accès Diagral est rétabli et l'intégration a été rechargée.",
             "reconfigure_successful": "Reconfiguration réussie."
@@ -18,7 +19,8 @@
             "invalid_pin": "Master (PIN) code invalide. Le Master (PIN) code doit contenir uniquement des chiffres.",
             "pin_refused": "Diagral a refusé le Master (PIN) code pour cette centrale. Vérifiez-le et saisissez-le à nouveau.",
             "reauth_pin_refused": "La nouvelle clé a été validée, mais la centrale a refusé la lecture de son état. Vérifiez le code PIN avec Reconfigurer, puis relancez cette réparation.",
-            "unknown": "Erreur inattendue"
+            "unknown": "Erreur inattendue",
+            "renew_pin_refused": "Diagral a refusé le Master (PIN) code pendant la vérification de la nouvelle clé : aucune clé n'a été conservée. Mettez à jour le PIN avec Identifiants, puis réessayez."
         },
         "step": {
             "user": {
@@ -46,6 +48,18 @@
                 }
             },
             "reconfigure": {
+                "title": "Reconfigurer Diagral",
+                "description": "Que voulez-vous modifier ?",
+                "menu_options": {
+                    "reconfigure_credentials": "Identifiants",
+                    "renew_api_key": "Renouveler la clé API"
+                },
+                "menu_option_descriptions": {
+                    "reconfigure_credentials": "Modifier l'adresse e-mail, le mot de passe ou le Master (PIN) code.",
+                    "renew_api_key": "Créer une nouvelle clé API pour cette centrale et supprimer l'actuelle, par exemple après un refus HTTP 401 de Diagral."
+                }
+            },
+            "reconfigure_credentials": {
                 "title": "Compte Diagral",
                 "description": "Veuillez mettre à jour vos identifiants Diagral\n\r_Remarque : Assurez-vous que ce compte est associé à votre système d'alarme Diagral et qu'il dispose des autorisations suffisantes pour interagir avec l'alarme._",
                 "data": {
@@ -57,6 +71,10 @@
                     "password": "Laisser vide pour conserver la valeur actuelle.",
                     "pin_code": "Laisser vide pour conserver la valeur actuelle."
                 }
+            },
+            "renew_api_key": {
+                "title": "Renouveler la clé API",
+                "description": "Une nouvelle clé API va être créée et vérifiée auprès de votre centrale, enregistrée dans cette entrée, puis l'intégration sera rechargée avec elle. La clé actuelle est supprimée ensuite. Les entités et les options sont conservées.\n\nCela prend quelques secondes."
             },
             "reauth_confirm": {
                 "title": "Rétablir l'accès Diagral",

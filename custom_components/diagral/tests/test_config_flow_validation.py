@@ -412,7 +412,7 @@ class TestConfigFlowLogs:
             "custom_components.diagral.config_flow.validate_account",
             AsyncMock(side_effect=CannotConnect),
         ):
-            await flow.async_step_reconfigure(
+            await flow.async_step_reconfigure_credentials(
                 {
                     CONF_USERNAME: "user@example.com",
                     CONF_PASSWORD: "SECRETPASSWORD",
@@ -495,7 +495,7 @@ def make_step(step: str) -> tuple[DiagralConfigFlow, dict]:
         return flow, {"alarmpanel_options": {CONF_ALARMPANEL_ACTIONTYPE_CODE: "never"}}
     if step in ("central", "serial"):
         return flow, {CONF_SERIAL_ID: ACCOUNT.serial_id, CONF_PIN_CODE: "4321"}
-    if step == "reconfigure":
+    if step == "reconfigure_credentials":
         flow.context = {"entry_id": "entry"}
         flow.hass.config_entries.async_get_entry.return_value.data = {
             "serial_id": ACCOUNT.serial_id,
@@ -509,7 +509,9 @@ def make_step(step: str) -> tuple[DiagralConfigFlow, dict]:
 class TestFlowErrorMessages:
     """Each step shows a translated error, never the exception text."""
 
-    @pytest.mark.parametrize("step", ["central", "serial", "options", "reconfigure"])
+    @pytest.mark.parametrize(
+        "step", ["central", "serial", "options", "reconfigure_credentials"]
+    )
     @pytest.mark.parametrize(
         ("raised", "key"),
         [
@@ -833,11 +835,11 @@ class TestPinRefused:
 
     async def test_reconfigure_flags_the_pin_field(self):
         """Reconfiguring with a refused PIN flags that field, not the account."""
-        flow, user_input = make_step("reconfigure")
+        flow, user_input = make_step("reconfigure_credentials")
         with patch(
             "custom_components.diagral.config_flow.validate_account", self.refuse_pin
         ):
-            result = await flow.async_step_reconfigure(user_input)
+            result = await flow.async_step_reconfigure_credentials(user_input)
 
         assert result["errors"] == {CONF_PIN_CODE: "pin_refused"}
 
@@ -857,8 +859,8 @@ class TestReconfigureSecrets:
 
     async def test_form_does_not_prefill_secrets(self):
         """Password and PIN are blank, only the username is pre-filled."""
-        flow, _ = make_step("reconfigure")
-        result = await flow.async_step_reconfigure()
+        flow, _ = make_step("reconfigure_credentials")
+        result = await flow.async_step_reconfigure_credentials()
 
         defaults = {
             str(key): key.default()
@@ -869,10 +871,12 @@ class TestReconfigureSecrets:
 
     async def test_blank_secrets_keep_stored_values(self):
         """Leaving password and PIN empty keeps them, so only the email changes."""
-        flow, _ = make_step("reconfigure")
+        flow, _ = make_step("reconfigure_credentials")
         validate = AsyncMock(return_value=None)
         with patch("custom_components.diagral.config_flow.validate_account", validate):
-            await flow.async_step_reconfigure({CONF_USERNAME: "new@example.com"})
+            await flow.async_step_reconfigure_credentials(
+                {CONF_USERNAME: "new@example.com"}
+            )
 
         account = validate.call_args.kwargs["account_info"]
         assert account.username == "new@example.com"
@@ -1129,3 +1133,89 @@ class TestFlowStringsAreTranslated:
         )
         missing = errors - set(translations["config"]["error"])
         assert not missing
+
+
+class TestReconfigureMenu:
+    """Reconfiguring offers the credentials form or renewing the API key."""
+
+    async def test_reconfigure_opens_a_menu(self):
+        """The first reconfigure step is a menu, not the credentials form."""
+        flow, _ = make_step("reconfigure_credentials")
+
+        result = await flow.async_step_reconfigure()
+
+        assert result["type"] == "menu"
+        assert result["step_id"] == "reconfigure"
+        assert result["menu_options"] == ["reconfigure_credentials", "renew_api_key"]
+
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_menu_and_steps_are_translated(self, language):
+        """Every menu option and the renewal step have their texts."""
+        steps = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )["config"]["step"]
+        options = steps["reconfigure"]["menu_options"]
+        assert set(options) == {"reconfigure_credentials", "renew_api_key"}
+        assert set(steps["reconfigure"]["menu_option_descriptions"]) == set(options)
+        assert steps["reconfigure_credentials"]["data"][CONF_PIN_CODE]
+        assert steps["renew_api_key"]["description"]
+
+
+class TestRenewApiKeyStep:
+    """The renewal step asks for confirmation, then renews the entry's key."""
+
+    @staticmethod
+    def make_flow() -> tuple[DiagralConfigFlow, MagicMock]:
+        """Return a reconfigure flow bound to one entry."""
+        flow, _ = make_step("reconfigure_credentials")
+        entry = flow.hass.config_entries.async_get_entry.return_value
+        return flow, entry
+
+    async def test_opening_asks_for_confirmation_only(self):
+        """No field and no key is created before the user confirms."""
+        flow, _ = self.make_flow()
+        renew = AsyncMock()
+
+        with patch("custom_components.diagral.config_flow.async_renew_api_key", renew):
+            result = await flow.async_step_renew_api_key()
+
+        assert result["type"] == "form"
+        assert result["step_id"] == "renew_api_key"
+        assert form_fields(result) == set()
+        renew.assert_not_awaited()
+
+    async def test_confirming_renews_the_key_of_this_entry(self):
+        """Confirmation renews the key and ends the flow."""
+        flow, entry = self.make_flow()
+        renew = AsyncMock()
+
+        with patch("custom_components.diagral.config_flow.async_renew_api_key", renew):
+            result = await flow.async_step_renew_api_key({})
+
+        renew.assert_awaited_once_with(flow.hass, entry)
+        assert result["type"] == "abort"
+        assert result["reason"] == "api_key_renewed"
+
+    @pytest.mark.parametrize(
+        ("error", "key"),
+        [
+            (PinCodeError("refused", status_code=401), "renew_pin_refused"),
+            (AuthenticationError("refused", status_code=401), "invalid_auth"),
+            (DiagralAPIError("down"), "cannot_connect"),
+            (RuntimeError("bug"), "unknown"),
+        ],
+        ids=["pin-refused", "account-refused", "cloud-error", "unexpected"],
+    )
+    async def test_failure_stays_on_the_step_with_an_error(self, error, key):
+        """A failed renewal explains why and lets the user try again."""
+        flow, _ = self.make_flow()
+
+        with patch(
+            "custom_components.diagral.config_flow.async_renew_api_key",
+            AsyncMock(side_effect=error),
+        ):
+            result = await flow.async_step_renew_api_key({})
+
+        assert result["type"] == "form"
+        assert result["step_id"] == "renew_api_key"
+        assert result["errors"] == {"base": key}

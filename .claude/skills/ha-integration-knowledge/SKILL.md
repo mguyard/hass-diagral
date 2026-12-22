@@ -86,7 +86,8 @@ coordinator.data["anomalies"]       # Anomalies, or a falsy value when there are
 ### 2.7 Config flow (`config_flow.py`)
 
 - `user` (serial id) → `account` (e-mail, password, PIN; validated with an **ephemeral** API key, created then deleted) → `options` (alarm panel code options; validated **non-ephemeral**, the API key and secret key are stored in the entry). Unique id is the serial.
-- `reconfigure` updates credentials, revalidating only if they changed.
+- `reconfigure` is a menu: `reconfigure_credentials` updates credentials, revalidating only if they changed; `renew_api_key` replaces the entry's key through `api_keys.async_renew_api_key` (create and check the new key, store it, reload the entry, then delete the previous key best effort, in that order so the running entry never uses a deleted key).
+- `reauth` (from #138): the coordinator raises `ConfigEntryAuthFailed` only after a 401 when `get_systems()` confirms the stored key is absent; `reauth_confirm` creates one replacement key after the user confirms.
 - The options flow schedules a reload when options change.
 - `async_remove_entry` logs in and deletes the stored API key from the Diagral cloud.
 - `CONFIG_VERSION = 2`, `CONFIG_MINOR_VERSION = 1`; `async_migrate_entry` handles version 1.

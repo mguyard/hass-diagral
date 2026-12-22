@@ -8,7 +8,7 @@ summary: Frequently Asked Questions
 ### Change Credentials (login/password/mastercode)
 
 <Accordion title="How do I change my credentials?" icon="key" defaultOpen>
-To change your credentials, go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon and select `Reconfigure`. The password and the PIN code are never shown: leave them empty to keep their current value.
+To change your credentials, go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon, select `Reconfigure`, then **Credentials**. The password and the PIN code are never shown: leave them empty to keep their current value.
 </Accordion>
 
 ### PIN code starting with 0
@@ -16,7 +16,13 @@ To change your credentials, go to [the integration configuration](https://my.hom
 <Accordion title="My PIN code starts with 0 and the integration fails to start" icon="hashtag">
 Versions before `1.2.0` stored the PIN code as a number, which drops leading zeros: `0123` was saved as `123`. The integration cannot restore the missing zeros, since the length of a Diagral PIN code varies.
 
-If you configured the integration before `1.2.0` and your PIN code starts with 0, go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon, select `Reconfigure` and enter your full PIN code.
+If you configured the integration before `1.2.0` and your PIN code starts with 0, go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon, select `Reconfigure`, then **Credentials**, and enter your full PIN code.
+</Accordion>
+
+### Renew the API Key
+
+<Accordion title="Diagral rejects the integration with HTTP 401. How do I get a new API key?" icon="rotate">
+Go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon, select `Reconfigure`, then **Renew the API key**. See [Renew the API Key](/integration/setup#renew-the-api-key).
 </Accordion>
 
 ### Enable/Disable Code for Arming/Disarming

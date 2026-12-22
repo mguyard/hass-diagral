@@ -2,6 +2,7 @@
     "config": {
         "abort": {
             "already_configured": "Device is already configured",
+            "api_key_renewed": "A new API key is in use and the previous one was deleted.",
             "no_changes": "No configuration changes detected.",
             "reauth_successful": "The Diagral access was restored and the integration reloaded.",
             "reconfigure_successful": "Reconfiguration successful."
@@ -18,7 +19,8 @@
             "invalid_pin": "Invalid Master (PIN) code. Master (PIN) code must contain only digits.",
             "pin_refused": "Diagral refused the Master (PIN) code for this central. Check it and enter it again.",
             "reauth_pin_refused": "The new key was validated, but the central rejected the status read. Check the saved PIN using Reconfigure, then retry this repair.",
-            "unknown": "Unexpected error"
+            "unknown": "Unexpected error",
+            "renew_pin_refused": "Diagral refused the Master (PIN) code while checking the new key, so no key was kept. Update the PIN with Credentials, then try again."
         },
         "step": {
             "user": {
@@ -46,6 +48,18 @@
                 "title": "Diagral central"
             },
             "reconfigure": {
+                "title": "Reconfigure Diagral",
+                "description": "What do you want to change?",
+                "menu_options": {
+                    "reconfigure_credentials": "Credentials",
+                    "renew_api_key": "Renew the API key"
+                },
+                "menu_option_descriptions": {
+                    "reconfigure_credentials": "Update the e-mail address, the password or the Master (PIN) code.",
+                    "renew_api_key": "Create a new API key for this central and delete the current one, for example after Diagral rejected it with HTTP 401."
+                }
+            },
+            "reconfigure_credentials": {
                 "title": "Diagral Account",
                 "description": "Please update your Diagral credentials\n\r_Note: Make sure this account is associated with your Diagral alarm system and has sufficient permissions to interact with the alarm._",
                 "data": {
@@ -57,6 +71,10 @@
                     "password": "Leave empty to keep the current value.",
                     "pin_code": "Leave empty to keep the current value."
                 }
+            },
+            "renew_api_key": {
+                "title": "Renew the API key",
+                "description": "A new API key will be created and checked against your central, saved to this entry, and the integration will be reloaded with it. The current key is deleted afterwards. Entities and options are kept.\n\nThis takes a few seconds."
             },
             "reauth_confirm": {
                 "title": "Restore Diagral access",

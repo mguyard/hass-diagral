@@ -86,13 +86,22 @@ Please check your Home Assistant logs to ensure there are no errors related to t
 [![Open your Home Assistant instance and view your Home Assistant logs.](https://my.home-assistant.io/badges/logs.svg)](https://my.home-assistant.io/redirect/logs/?)
 </Success>
 
-## Recover a Missing API Key
+## Renew the API Key
 
-If Diagral rejects the stored API key with HTTP 401, Home Assistant checks the key list for that central separately. It offers to renew the key only when that list confirms the stored key is absent.
+The integration talks to Diagral with an API key it created for your central during setup. If Diagral stops accepting that key, for example after keys were deleted or invalidated on the Diagral side, renew it without removing the integration:
 
-Confirm the prompt in Home Assistant to create a replacement key. The integration checks the new key against your central, saves it to the existing entry, and reloads the integration, including its webhook setup. No key is created before you confirm, and no SMS code is needed.
+1. Go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon and select `Reconfigure`.
+2. Choose **Renew the API key**, then confirm.
 
-If the key is still listed, the systems cannot be checked, or the error concerns the PIN or Diagral Cloud, the existing error handling applies.
+The integration creates a new key and checks it against your central. Then it saves the key to the existing entry and reloads the integration, webhook included. The previous key is deleted last: if Diagral cannot delete it, for example because it is already gone, the integration only logs a warning. Entities, options and automations are kept.
+
+If Diagral refuses the Master (PIN) code while checking the new key, no key is kept: update the PIN with **Credentials** first.
+
+### Automatic detection of a missing key
+
+If Diagral rejects the stored API key with HTTP 401, Home Assistant checks the key list of that central separately. When that list confirms the stored key is absent, Home Assistant shows a re-authentication request for the integration. Confirm it to create a replacement key the same way. No key is created before you confirm, and no SMS code is needed.
+
+If the key is still listed, the list cannot be read, or the error concerns the PIN or Diagral Cloud, the integration keeps retrying as before. Renewing the key from `Reconfigure` stays possible at any time.
 
 ## Options
 

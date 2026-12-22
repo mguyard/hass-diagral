@@ -41,6 +41,7 @@ from homeassistant.helpers.selector import (
 )
 
 from . import DiagralConfigEntry
+from .api_keys import async_renew_api_key
 from .const import (
     ALARMPANEL_CODE_MIN_LENGTH,
     BRAND,
@@ -582,7 +583,43 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle reconfiguration of the integration."""
+        """Offer to update the credentials or to renew the API key."""
+        return self.async_show_menu(
+            step_id="reconfigure",
+            menu_options=["reconfigure_credentials", "renew_api_key"],
+        )
+
+    async def async_step_renew_api_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Replace the entry's API key once the user confirms."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            config_entry = self.hass.config_entries.async_get_entry(
+                self.context["entry_id"]
+            )
+            try:
+                await async_renew_api_key(self.hass, config_entry)
+            except PinCodeError:
+                errors["base"] = "renew_pin_refused"
+            except AuthenticationError:
+                errors["base"] = "invalid_auth"
+            except DiagralAPIError:
+                errors["base"] = "cannot_connect"
+            except Exception:
+                _LOGGER.exception("Unexpected exception while renewing the API key")
+                errors["base"] = "unknown"
+            else:
+                return self.async_abort(reason="api_key_renewed")
+
+        return self.async_show_form(
+            step_id="renew_api_key", data_schema=vol.Schema({}), errors=errors
+        )
+
+    async def async_step_reconfigure_credentials(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Update the account credentials and the PIN of the entry."""
         _LOGGER.debug("Reconfiguring Diagral integration")
         errors: dict[str, str] = {}
 
@@ -652,7 +689,7 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
         return self.async_show_form(
-            step_id="reconfigure",
+            step_id="reconfigure_credentials",
             data_schema=reconfigure_schema,
             errors=errors or {},
         )

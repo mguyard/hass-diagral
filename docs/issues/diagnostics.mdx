@@ -26,7 +26,7 @@ The state is polled every 5 minutes; between two polls, only the webhook brings 
 <Accordion title="Every entity became unavailable" icon="plug">
 1. `health.cloud.connected` is `false`: the refreshes from Diagral fail. `last_error` names the error.
 2. `health.cloud.ping.reachable` is `false`: Diagral does not answer at all. It is an outage, nothing to fix on your side: the entities come back by themselves.
-3. It is `true` and `system` holds `"error": "AuthenticationError"`: Diagral answers but refuses your account. Check your credentials and PIN code with **Reconfigure**.
+3. It is `true` and `system` holds `"error": "AuthenticationError"`: Diagral answers but refuses your account. Check your credentials and PIN code with **Reconfigure**, then **Credentials**.
 </Accordion>
 
 <Accordion title="The integration does not start" icon="power-off">
