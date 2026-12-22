@@ -4,9 +4,11 @@ Tests is_valid_email(), is_valid_pin(), and is_valid_alarmpanel_code()
 which have no side effects and require only Home Assistant to be importable.
 """
 
+import inspect
 import json
 import logging
 import pathlib
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1093,3 +1095,37 @@ class TestReauthMissingApiKey:
         api.try_connection.assert_awaited_once_with(ephemeral=False)
         assert entry.data == original_data
         flow.hass.config_entries.async_update_entry.assert_not_called()
+
+
+def _flow_strings(pattern: str) -> set[str]:
+    """Return the strings the config flow passes as abort reasons or errors."""
+    source = inspect.getsource(DiagralConfigFlow)
+    return set(re.findall(pattern, source))
+
+
+class TestFlowStringsAreTranslated:
+    """Every abort reason and error the config flow can show has a translation."""
+
+    # async_update_reload_and_abort uses it by default when the flow is a reauth
+    IMPLICIT_ABORT_REASONS = frozenset({"reauth_successful"})
+
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_every_abort_reason_is_translated(self, language):
+        """An untranslated reason would show its raw key in the frontend."""
+        reasons = _flow_strings(r'reason="(\w+)"') | self.IMPLICIT_ABORT_REASONS
+        translations = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )
+        missing = reasons - set(translations["config"]["abort"])
+        assert not missing
+
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_every_error_is_translated(self, language):
+        """Every error key put in a form is translated."""
+        errors = _flow_strings(r'errors\[[^\]]+\] = "(\w+)"')
+        assert errors
+        translations = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )
+        missing = errors - set(translations["config"]["error"])
+        assert not missing

@@ -3,6 +3,7 @@
         "abort": {
             "already_configured": "L'appareil est déjà configuré",
             "no_changes": "Aucun changement de configuration détecté.",
+            "reauth_successful": "L'accès Diagral est rétabli et l'intégration a été rechargée.",
             "reconfigure_successful": "Reconfiguration réussie."
         },
         "error": {
