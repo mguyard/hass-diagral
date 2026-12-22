@@ -1146,7 +1146,11 @@ class TestReconfigureMenu:
 
         assert result["type"] == "menu"
         assert result["step_id"] == "reconfigure"
-        assert result["menu_options"] == ["reconfigure_credentials", "renew_api_key"]
+        assert result["menu_options"] == [
+            "reconfigure_credentials",
+            "renew_api_key",
+            "manage_api_keys",
+        ]
 
     @pytest.mark.parametrize("language", ["en", "fr"])
     def test_menu_and_steps_are_translated(self, language):
@@ -1155,10 +1159,17 @@ class TestReconfigureMenu:
             (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
         )["config"]["step"]
         options = steps["reconfigure"]["menu_options"]
-        assert set(options) == {"reconfigure_credentials", "renew_api_key"}
+        assert set(options) == {
+            "reconfigure_credentials",
+            "renew_api_key",
+            "manage_api_keys",
+        }
         assert set(steps["reconfigure"]["menu_option_descriptions"]) == set(options)
         assert steps["reconfigure_credentials"]["data"][CONF_PIN_CODE]
         assert steps["renew_api_key"]["description"]
+        assert steps["manage_api_keys"]["data"]["api_keys"]
+        assert steps["manage_api_keys"]["data"]["all_others"]
+        assert steps["manage_api_keys_confirm"]["description"]
 
 
 class TestRenewApiKeyStep:
@@ -1219,3 +1230,151 @@ class TestRenewApiKeyStep:
         assert result["type"] == "form"
         assert result["step_id"] == "renew_api_key"
         assert result["errors"] == {"base": key}
+
+
+LISTED_KEYS = ["OTHERKEYAAAA1111", "CURRENTKEY9999", "OTHERKEYBBBB2222"]
+
+
+class TestManageApiKeys:
+    """The user picks keys of the central to delete, never the entry's own."""
+
+    @staticmethod
+    def make_flow(
+        listed: list[str] | None = None,
+    ) -> tuple[DiagralConfigFlow, MagicMock]:
+        """Return a reconfigure flow whose entry runs with CURRENTKEY9999."""
+        flow, _ = make_step("reconfigure_credentials")
+        entry = flow.hass.config_entries.async_get_entry.return_value
+        entry.data = {**entry.data, CONF_API_KEY: "CURRENTKEY9999"}
+        flow._listing = AsyncMock(
+            return_value=list(LISTED_KEYS if listed is None else listed)
+        )
+        return flow, entry
+
+    async def open(self, flow: DiagralConfigFlow) -> dict:
+        """Open the key list step."""
+        with patch(
+            "custom_components.diagral.config_flow.async_list_api_keys", flow._listing
+        ):
+            return await flow.async_step_manage_api_keys()
+
+    @staticmethod
+    def offered(result: dict) -> dict[str, str]:
+        """Return the choices the key list offers, value to label."""
+        options = result["data_schema"].schema["api_keys"].config["options"]
+        return {option["value"]: option["label"] for option in options}
+
+    async def test_lists_the_other_keys_masked(self):
+        """Only the other keys can be ticked, shown by their last characters."""
+        flow, _ = self.make_flow()
+
+        result = await self.open(flow)
+
+        assert result["type"] == "form"
+        assert result["step_id"] == "manage_api_keys"
+        labels = list(self.offered(result).values())
+        assert labels == ["#1 · …1111", "#2 · …2222"]
+        assert result["description_placeholders"]["current_key"] == "…9999"
+        assert result["description_placeholders"]["count"] == "3"
+
+    async def test_the_browser_never_receives_a_key(self):
+        """Choice values are positions, so no key leaves Home Assistant."""
+        flow, _ = self.make_flow()
+
+        result = await self.open(flow)
+
+        for key in LISTED_KEYS:
+            assert key not in str(result)
+
+    async def test_no_other_key_ends_the_flow(self):
+        """With only the entry's key, there is nothing to clean up."""
+        flow, _ = self.make_flow(["CURRENTKEY9999"])
+
+        result = await self.open(flow)
+
+        assert result["type"] == "abort"
+        assert result["reason"] == "no_other_api_keys"
+
+    async def test_unlisted_current_key_is_flagged(self):
+        """If the entry's key is gone, the user is told to renew it first."""
+        flow, _ = self.make_flow(["OTHERKEYAAAA1111"])
+
+        result = await self.open(flow)
+
+        assert result["errors"] == {"base": "current_key_not_listed"}
+        assert list(self.offered(result).values()) == ["#1 · …1111"]
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (AuthenticationError("refused", status_code=401), "invalid_auth"),
+            (DiagralAPIError("down"), "cannot_connect"),
+        ],
+        ids=["account-refused", "cloud-error"],
+    )
+    async def test_listing_failure_ends_the_flow(self, error, reason):
+        """No list, no choice: the flow stops with the reason."""
+        flow, _ = self.make_flow()
+        flow._listing.side_effect = error
+
+        result = await self.open(flow)
+
+        assert result["type"] == "abort"
+        assert result["reason"] == reason
+
+    async def test_nothing_ticked_is_refused(self):
+        """Submitting without any key asks the user to choose."""
+        flow, _ = self.make_flow()
+        await self.open(flow)
+
+        result = await flow.async_step_manage_api_keys(
+            {"api_keys": [], "all_others": False}
+        )
+
+        assert result["errors"] == {"base": "no_api_key_selected"}
+
+    @pytest.mark.parametrize(
+        ("user_input", "expected"),
+        [
+            ({"api_keys": ["1"], "all_others": False}, ["OTHERKEYBBBB2222"]),
+            (
+                {"api_keys": [], "all_others": True},
+                ["OTHERKEYAAAA1111", "OTHERKEYBBBB2222"],
+            ),
+        ],
+        ids=["ticked", "all-others"],
+    )
+    async def test_confirmation_comes_before_any_deletion(self, user_input, expected):
+        """The choice leads to a warning; deleting waits for the confirmation."""
+        flow, entry = self.make_flow()
+        await self.open(flow)
+        delete = AsyncMock(return_value=0)
+
+        with patch(
+            "custom_components.diagral.config_flow.async_delete_api_keys", delete
+        ):
+            result = await flow.async_step_manage_api_keys(user_input)
+            assert result["step_id"] == "manage_api_keys_confirm"
+            assert result["description_placeholders"]["count"] == str(len(expected))
+            delete.assert_not_awaited()
+
+            result = await flow.async_step_manage_api_keys_confirm({})
+
+        delete.assert_awaited_once_with(flow.hass, entry, expected)
+        assert result["type"] == "abort"
+        assert result["reason"] == "api_keys_deleted"
+
+    async def test_partial_failure_is_reported(self):
+        """Keys that could not be deleted are counted in the outcome."""
+        flow, _ = self.make_flow()
+        await self.open(flow)
+        await flow.async_step_manage_api_keys({"api_keys": [], "all_others": True})
+
+        with patch(
+            "custom_components.diagral.config_flow.async_delete_api_keys",
+            AsyncMock(return_value=1),
+        ):
+            result = await flow.async_step_manage_api_keys_confirm({})
+
+        assert result["reason"] == "api_keys_partially_deleted"
+        assert result["description_placeholders"] == {"deleted": "1", "failed": "1"}

@@ -1,16 +1,27 @@
 """Tests for the API key management of a config entry."""
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
-from custom_components.diagral.api_keys import async_renew_api_key
+from custom_components.diagral.api_keys import (
+    async_delete_api_keys,
+    async_list_api_keys,
+    async_renew_api_key,
+    mask_api_key,
+)
 from custom_components.diagral.const import (
     CONF_API_KEY,
     CONF_PIN_CODE,
     CONF_SECRET_KEY,
     CONF_SERIAL_ID,
 )
-from pydiagral.exceptions import APIKeyCreationError, DiagralAPIError, PinCodeError
+from pydiagral.exceptions import (
+    APIKeyCreationError,
+    APIValidationError,
+    DiagralAPIError,
+    PinCodeError,
+)
 from pydiagral.models import ApiKeyWithSecret, TryConnectResult
 import pytest
 
@@ -160,3 +171,111 @@ class TestRenewApiKey:
             "97531",
         ):
             assert secret not in caplog.text
+
+
+def systems(*entries: tuple[str, list[str]]) -> list[SimpleNamespace]:
+    """Return what get_systems() answers for the given centrals."""
+    return [
+        SimpleNamespace(serial_id=serial, api_keys=keys) for serial, keys in entries
+    ]
+
+
+async def list_keys(hass, entry, api_cls):
+    """Run the listing against the mocked client."""
+    with (
+        patch("custom_components.diagral.api_keys.DiagralAPI", api_cls),
+        patch("custom_components.diagral.api_keys.async_get_clientsession"),
+    ):
+        return await async_list_api_keys(hass, entry)
+
+
+async def delete_keys(hass, entry, api_cls, keys):
+    """Run the deletion against the mocked client."""
+    with (
+        patch("custom_components.diagral.api_keys.DiagralAPI", api_cls),
+        patch("custom_components.diagral.api_keys.async_get_clientsession"),
+    ):
+        return await async_delete_api_keys(hass, entry, keys)
+
+
+class TestMaskApiKey:
+    """Only the last characters of a key are ever shown."""
+
+    def test_shows_the_last_four_characters(self):
+        """A key is recognisable by its end, as in pydiagral's logs."""
+        assert mask_api_key("ABCDEFGH1234") == "…1234"
+
+    def test_short_key_is_fully_hidden(self):
+        """A key too short to hide most of it shows nothing."""
+        assert mask_api_key("1234") == "…"
+
+
+class TestListApiKeys:
+    """The keys of the entry's central, from the account's list."""
+
+    async def test_returns_the_keys_of_this_central_only(self):
+        """Keys of the account's other centrals are left out."""
+        hass, entry, api_cls, api = make_setup()
+        api.get_systems = AsyncMock(
+            return_value=systems(
+                ("OTHERCENTRAL", ["OTHERKEY"]),
+                ("fakecentral01", ["OLDAPIKEY", "KEY2"]),
+            )
+        )
+
+        assert await list_keys(hass, entry, api_cls) == ["OLDAPIKEY", "KEY2"]
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            systems(("OTHERCENTRAL", ["OTHERKEY"])),
+            systems(("FAKECENTRAL01", ["A"]), ("FAKECENTRAL01", ["B"])),
+            systems(("FAKECENTRAL01", None)),
+        ],
+        ids=["central-missing", "central-twice", "no-key-list"],
+    )
+    async def test_doubtful_answer_is_an_error(self, answer):
+        """Nothing is offered for deletion from a list that cannot be trusted."""
+        hass, entry, api_cls, api = make_setup()
+        api.get_systems = AsyncMock(return_value=answer)
+
+        with pytest.raises(APIValidationError):
+            await list_keys(hass, entry, api_cls)
+
+
+class TestDeleteApiKeys:
+    """Selected keys are deleted one by one; the entry's own key never is."""
+
+    async def test_deletes_each_selected_key(self):
+        """One DELETE per key, and no failure to report."""
+        hass, entry, api_cls, api = make_setup()
+        api.delete_apikey = AsyncMock()
+
+        failed = await delete_keys(hass, entry, api_cls, ["KEY2", "KEY3"])
+
+        assert failed == 0
+        assert api.delete_apikey.await_args_list == [
+            call(apikey="KEY2"),
+            call(apikey="KEY3"),
+        ]
+
+    async def test_a_failure_does_not_stop_the_others(self, caplog):
+        """Every key is tried; the failures are counted, without the key."""
+        hass, entry, api_cls, api = make_setup()
+        api.delete_apikey = AsyncMock(side_effect=[DiagralAPIError("boom"), None])
+
+        failed = await delete_keys(hass, entry, api_cls, ["KEY2", "KEY3"])
+
+        assert failed == 1
+        assert api.delete_apikey.await_count == 2
+        assert "KEY2" not in caplog.text
+
+    async def test_refuses_the_entry_s_own_key(self):
+        """Deleting the key the entry runs with would cut it off."""
+        hass, entry, api_cls, api = make_setup()
+        api.delete_apikey = AsyncMock()
+
+        with pytest.raises(ValueError):
+            await delete_keys(hass, entry, api_cls, ["KEY2", "OLDAPIKEY"])
+
+        api.delete_apikey.assert_not_called()

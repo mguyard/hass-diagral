@@ -29,6 +29,7 @@ from homeassistant.data_entry_flow import section
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -41,7 +42,12 @@ from homeassistant.helpers.selector import (
 )
 
 from . import DiagralConfigEntry
-from .api_keys import async_renew_api_key
+from .api_keys import (
+    async_delete_api_keys,
+    async_list_api_keys,
+    async_renew_api_key,
+    mask_api_key,
+)
 from .const import (
     ALARMPANEL_CODE_MIN_LENGTH,
     BRAND,
@@ -209,6 +215,10 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
         self.account_pincode: str | None = None
         self.apikey: str | None = None
         self.secretkey: str | None = None
+        # Keys of the central other than the entry's, and those chosen for deletion
+        self.other_keys: list[str] = []
+        self.keys_to_delete: list[str] = []
+        self.listed_count = 0
 
     @staticmethod
     @callback
@@ -586,7 +596,11 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
         """Offer to update the credentials or to renew the API key."""
         return self.async_show_menu(
             step_id="reconfigure",
-            menu_options=["reconfigure_credentials", "renew_api_key"],
+            menu_options=[
+                "reconfigure_credentials",
+                "renew_api_key",
+                "manage_api_keys",
+            ],
         )
 
     async def async_step_renew_api_key(
@@ -614,6 +628,99 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="renew_api_key", data_schema=vol.Schema({}), errors=errors
+        )
+
+    async def async_step_manage_api_keys(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """List the central's other API keys and let the user pick some to delete."""
+        config_entry = self.hass.config_entries.async_get_entry(
+            self.context["entry_id"]
+        )
+        current_key = config_entry.data.get(CONF_API_KEY, "")
+        errors: dict[str, str] = {}
+
+        if user_input is None:
+            try:
+                listed = await async_list_api_keys(self.hass, config_entry)
+            except AuthenticationError:
+                return self.async_abort(reason="invalid_auth")
+            except DiagralAPIError:
+                return self.async_abort(reason="cannot_connect")
+            self.other_keys = [key for key in listed if key != current_key]
+            self.listed_count = len(listed)
+            if not self.other_keys:
+                return self.async_abort(reason="no_other_api_keys")
+            if current_key not in listed:
+                errors["base"] = "current_key_not_listed"
+        else:
+            if user_input.get("all_others"):
+                chosen = list(self.other_keys)
+            else:
+                chosen = [
+                    self.other_keys[int(index)]
+                    for index in user_input.get("api_keys", [])
+                    if index.isdigit() and int(index) < len(self.other_keys)
+                ]
+            if chosen:
+                self.keys_to_delete = chosen
+                return await self.async_step_manage_api_keys_confirm()
+            errors["base"] = "no_api_key_selected"
+
+        # Positions, never the keys themselves, are sent to the browser
+        choices = [
+            {"value": str(index), "label": f"#{index + 1} · {mask_api_key(key)}"}
+            for index, key in enumerate(self.other_keys)
+        ]
+        return self.async_show_form(
+            step_id="manage_api_keys",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional("api_keys", default=[]): SelectSelector(
+                        SelectSelectorConfig(
+                            options=choices,
+                            multiple=True,
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    ),
+                    vol.Optional("all_others", default=False): BooleanSelector(),
+                }
+            ),
+            errors=errors,
+            description_placeholders={
+                "count": str(self.listed_count),
+                "current_key": mask_api_key(current_key),
+            },
+        )
+
+    async def async_step_manage_api_keys_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Warn before deleting the chosen keys, then delete them."""
+        if user_input is None:
+            return self.async_show_form(
+                step_id="manage_api_keys_confirm",
+                data_schema=vol.Schema({}),
+                description_placeholders={
+                    "count": str(len(self.keys_to_delete)),
+                    "keys": ", ".join(mask_api_key(k) for k in self.keys_to_delete),
+                },
+            )
+
+        config_entry = self.hass.config_entries.async_get_entry(
+            self.context["entry_id"]
+        )
+        failed = await async_delete_api_keys(
+            self.hass, config_entry, self.keys_to_delete
+        )
+        deleted = str(len(self.keys_to_delete) - failed)
+        if failed:
+            return self.async_abort(
+                reason="api_keys_partially_deleted",
+                description_placeholders={"deleted": deleted, "failed": str(failed)},
+            )
+        return self.async_abort(
+            reason="api_keys_deleted", description_placeholders={"deleted": deleted}
         )
 
     async def async_step_reconfigure_credentials(

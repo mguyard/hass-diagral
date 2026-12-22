@@ -6,7 +6,11 @@ import logging
 from typing import TYPE_CHECKING
 
 from pydiagral.api import DiagralAPI
-from pydiagral.exceptions import APIKeyCreationError, DiagralAPIError
+from pydiagral.exceptions import (
+    APIKeyCreationError,
+    APIValidationError,
+    DiagralAPIError,
+)
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
@@ -25,6 +29,16 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+
+# Characters of a key shown to the user: as many as pydiagral shows in its logs
+SHOWN_KEY_CHARACTERS = 4
+
+
+def mask_api_key(api_key: str) -> str:
+    """Return the end of a key, enough to recognise it without revealing it."""
+    if len(api_key) <= SHOWN_KEY_CHARACTERS:
+        return "…"
+    return f"…{api_key[-SHOWN_KEY_CHARACTERS:]}"
 
 
 def account_client(hass: HomeAssistant, entry: ConfigEntry) -> DiagralAPI:
@@ -81,3 +95,65 @@ async def async_renew_api_key(hass: HomeAssistant, entry: ConfigEntry) -> None:
                     entry.title,
                     type(err).__name__,
                 )
+
+
+async def async_list_api_keys(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
+    """Return the API keys Diagral lists for the entry's central.
+
+    Raises:
+        APIValidationError: The answer does not hold exactly one complete key list
+            for the central, so it cannot be trusted to choose keys to delete.
+        AuthenticationError: Diagral refused the stored account.
+        DiagralAPIError: Any other failure.
+
+    """
+    serial_id = entry.data[CONF_SERIAL_ID].casefold()
+    async with account_client(hass, entry) as diagral:
+        systems = await diagral.get_systems()
+    matches = [
+        system
+        for system in systems
+        if isinstance(system.serial_id, str)
+        and system.serial_id.casefold() == serial_id
+    ]
+    if len(matches) != 1:
+        raise APIValidationError(
+            f"Diagral lists the central {len(matches)} times, not once"
+        )
+    keys = matches[0].api_keys
+    if not isinstance(keys, list) or not all(
+        isinstance(key, str) and key for key in keys
+    ):
+        raise APIValidationError("Diagral returned no usable key list")
+    return list(keys)
+
+
+async def async_delete_api_keys(
+    hass: HomeAssistant, entry: ConfigEntry, api_keys: list[str]
+) -> int:
+    """Delete the given keys of the entry's central and return how many failed.
+
+    Every key is tried, even after a failure. The entry's own key is refused:
+    deleting it would cut the entry off.
+    """
+    if entry.data.get(CONF_API_KEY) in api_keys:
+        raise ValueError("The entry's own API key cannot be deleted here")
+    failed = 0
+    async with account_client(hass, entry) as diagral:
+        for api_key in api_keys:
+            try:
+                await diagral.delete_apikey(apikey=api_key)
+            except DiagralAPIError as err:
+                failed += 1
+                _LOGGER.warning(
+                    "A Diagral API key of %s could not be deleted (%s)",
+                    entry.title,
+                    type(err).__name__,
+                )
+    _LOGGER.info(
+        "Deleted %d of %d Diagral API keys for %s",
+        len(api_keys) - failed,
+        len(api_keys),
+        entry.title,
+    )
+    return failed

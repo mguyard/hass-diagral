@@ -103,6 +103,20 @@ If Diagral rejects the stored API key with HTTP 401, Home Assistant checks the k
 
 If the key is still listed, the list cannot be read, or the error concerns the PIN or Diagral Cloud, the integration keeps retrying as before. Renewing the key from `Reconfigure` stays possible at any time.
 
+## Manage the API Keys
+
+Every setup of the integration, and every renewal, creates an API key. Keys that nothing uses anymore can pile up on your central. To delete some:
+
+1. Go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon and select `Reconfigure`.
+2. Choose **Manage API keys**.
+3. Tick the keys to delete, or tick the option that deletes every key except this entry's, then confirm.
+
+Keys are shown only by their last 4 characters. The key this entry uses is named in the description and cannot be ticked. If Diagral no longer lists it, the form says so: renew it first.
+
+<Warning>
+Diagral does not say which installation or script uses a key. If another Home Assistant, a script or a test instance shares this central, deleting its key cuts it off until it gets a new one.
+</Warning>
+
 ## Options
 
 You can customize your integration experience through various options.

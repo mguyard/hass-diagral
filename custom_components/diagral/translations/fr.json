@@ -3,7 +3,12 @@
         "abort": {
             "already_configured": "L'appareil est déjà configuré",
             "api_key_renewed": "Une nouvelle clé API est utilisée et la précédente a été supprimée.",
+            "api_keys_deleted": "{deleted} clés API ont été supprimées.",
+            "api_keys_partially_deleted": "{deleted} clés API ont été supprimées ; {failed} n'ont pas pu l'être. Réessayez plus tard.",
+            "cannot_connect": "Impossible de joindre Diagral. Réessayez plus tard.",
+            "invalid_auth": "Diagral a refusé le compte enregistré. Mettez-le à jour avec Identifiants.",
             "no_changes": "Aucun changement de configuration détecté.",
+            "no_other_api_keys": "Cette centrale n'a pas d'autre clé API que celle utilisée par cette entrée.",
             "reauth_successful": "L'accès Diagral est rétabli et l'intégration a été rechargée.",
             "reconfigure_successful": "Reconfiguration réussie."
         },
@@ -20,7 +25,9 @@
             "pin_refused": "Diagral a refusé le Master (PIN) code pour cette centrale. Vérifiez-le et saisissez-le à nouveau.",
             "reauth_pin_refused": "La nouvelle clé a été validée, mais la centrale a refusé la lecture de son état. Vérifiez le code PIN avec Reconfigurer, puis relancez cette réparation.",
             "unknown": "Erreur inattendue",
-            "renew_pin_refused": "Diagral a refusé le Master (PIN) code pendant la vérification de la nouvelle clé : aucune clé n'a été conservée. Mettez à jour le PIN avec Identifiants, puis réessayez."
+            "renew_pin_refused": "Diagral a refusé le Master (PIN) code pendant la vérification de la nouvelle clé : aucune clé n'a été conservée. Mettez à jour le PIN avec Identifiants, puis réessayez.",
+            "no_api_key_selected": "Choisissez au moins une clé, ou cochez l'option qui supprime toutes les autres clés.",
+            "current_key_not_listed": "Diagral ne liste plus la clé de cette entrée. Renouvelez-la d'abord, avant de supprimer une autre clé."
         },
         "step": {
             "user": {
@@ -52,11 +59,13 @@
                 "description": "Que voulez-vous modifier ?",
                 "menu_options": {
                     "reconfigure_credentials": "Identifiants",
-                    "renew_api_key": "Renouveler la clé API"
+                    "renew_api_key": "Renouveler la clé API",
+                    "manage_api_keys": "Gérer les clés API"
                 },
                 "menu_option_descriptions": {
                     "reconfigure_credentials": "Modifier l'adresse e-mail, le mot de passe ou le Master (PIN) code.",
-                    "renew_api_key": "Créer une nouvelle clé API pour cette centrale et supprimer l'actuelle, par exemple après un refus HTTP 401 de Diagral."
+                    "renew_api_key": "Créer une nouvelle clé API pour cette centrale et supprimer l'actuelle, par exemple après un refus HTTP 401 de Diagral.",
+                    "manage_api_keys": "Voir les clés API de cette centrale et supprimer celles qui ne servent plus."
                 }
             },
             "reconfigure_credentials": {
@@ -75,6 +84,21 @@
             "renew_api_key": {
                 "title": "Renouveler la clé API",
                 "description": "Une nouvelle clé API va être créée et vérifiée auprès de votre centrale, enregistrée dans cette entrée, puis l'intégration sera rechargée avec elle. La clé actuelle est supprimée ensuite. Les entités et les options sont conservées.\n\nCela prend quelques secondes."
+            },
+            "manage_api_keys": {
+                "title": "Gérer les clés API",
+                "description": "Diagral liste {count} clés API pour cette centrale. Cette entrée utilise la clé qui se termine par **{current_key}** : elle n'est pas proposée ici.\n\nDiagral n'indique pas quelle installation ou quel script utilise une clé. **Un autre Home Assistant ou un script qui partage cette centrale cessera de fonctionner si vous supprimez sa clé.**",
+                "data": {
+                    "api_keys": "Clés à supprimer",
+                    "all_others": "Supprimer toutes les clés sauf celle de cette entrée"
+                },
+                "data_description": {
+                    "all_others": "Coche toutes les clés listées ci-dessus."
+                }
+            },
+            "manage_api_keys_confirm": {
+                "title": "Supprimer {count} clés API ?",
+                "description": "Ces clés vont être supprimées de votre centrale : {keys}.\n\nToute installation ou script qui utilise l'une d'elles sera refusé par Diagral jusqu'à ce qu'il obtienne une nouvelle clé. Cette action est définitive."
             },
             "reauth_confirm": {
                 "title": "Rétablir l'accès Diagral",

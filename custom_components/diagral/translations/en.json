@@ -3,7 +3,12 @@
         "abort": {
             "already_configured": "Device is already configured",
             "api_key_renewed": "A new API key is in use and the previous one was deleted.",
+            "api_keys_deleted": "{deleted} API keys were deleted.",
+            "api_keys_partially_deleted": "{deleted} API keys were deleted; {failed} could not be. Try again later.",
+            "cannot_connect": "Could not reach Diagral. Try again later.",
+            "invalid_auth": "Diagral refused the stored account. Update it with Credentials.",
             "no_changes": "No configuration changes detected.",
+            "no_other_api_keys": "This central has no API key other than the one this entry uses.",
             "reauth_successful": "The Diagral access was restored and the integration reloaded.",
             "reconfigure_successful": "Reconfiguration successful."
         },
@@ -20,7 +25,9 @@
             "pin_refused": "Diagral refused the Master (PIN) code for this central. Check it and enter it again.",
             "reauth_pin_refused": "The new key was validated, but the central rejected the status read. Check the saved PIN using Reconfigure, then retry this repair.",
             "unknown": "Unexpected error",
-            "renew_pin_refused": "Diagral refused the Master (PIN) code while checking the new key, so no key was kept. Update the PIN with Credentials, then try again."
+            "renew_pin_refused": "Diagral refused the Master (PIN) code while checking the new key, so no key was kept. Update the PIN with Credentials, then try again.",
+            "no_api_key_selected": "Choose at least one key, or tick the option to delete every other key.",
+            "current_key_not_listed": "Diagral no longer lists this entry's own key. Renew it first, before deleting any other key."
         },
         "step": {
             "user": {
@@ -52,11 +59,13 @@
                 "description": "What do you want to change?",
                 "menu_options": {
                     "reconfigure_credentials": "Credentials",
-                    "renew_api_key": "Renew the API key"
+                    "renew_api_key": "Renew the API key",
+                    "manage_api_keys": "Manage API keys"
                 },
                 "menu_option_descriptions": {
                     "reconfigure_credentials": "Update the e-mail address, the password or the Master (PIN) code.",
-                    "renew_api_key": "Create a new API key for this central and delete the current one, for example after Diagral rejected it with HTTP 401."
+                    "renew_api_key": "Create a new API key for this central and delete the current one, for example after Diagral rejected it with HTTP 401.",
+                    "manage_api_keys": "See the API keys of this central and delete the ones nothing uses anymore."
                 }
             },
             "reconfigure_credentials": {
@@ -75,6 +84,21 @@
             "renew_api_key": {
                 "title": "Renew the API key",
                 "description": "A new API key will be created and checked against your central, saved to this entry, and the integration will be reloaded with it. The current key is deleted afterwards. Entities and options are kept.\n\nThis takes a few seconds."
+            },
+            "manage_api_keys": {
+                "title": "Manage API keys",
+                "description": "Diagral lists {count} API keys for this central. This entry uses the key ending in **{current_key}**: it is not offered here.\n\nDiagral does not say which installation or script uses a key. **Another Home Assistant or a script sharing this central stops working if you delete its key.**",
+                "data": {
+                    "api_keys": "Keys to delete",
+                    "all_others": "Delete every key except this entry's"
+                },
+                "data_description": {
+                    "all_others": "Ticks every key listed above."
+                }
+            },
+            "manage_api_keys_confirm": {
+                "title": "Delete {count} API keys?",
+                "description": "These keys will be deleted from your central: {keys}.\n\nAny installation or script that uses one of them will be refused by Diagral until it gets a new key. This cannot be undone."
             },
             "reauth_confirm": {
                 "title": "Restore Diagral access",
