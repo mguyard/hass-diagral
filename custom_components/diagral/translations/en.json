@@ -3,8 +3,8 @@
         "abort": {
             "already_configured": "Device is already configured",
             "api_key_renewed": "A new API key is in use and the previous one was deleted.",
-            "api_keys_deleted": "{deleted} API keys were deleted.",
-            "api_keys_partially_deleted": "{deleted} API keys were deleted; {failed} could not be. Try again later.",
+            "api_keys_deleted": "API keys deleted: {deleted}.",
+            "api_keys_partially_deleted": "API keys deleted: {deleted}. Not deleted: {failed}; try again later.",
             "cannot_connect": "Could not reach Diagral. Try again later.",
             "invalid_auth": "Diagral refused the stored account. Update it with Credentials.",
             "no_changes": "No configuration changes detected.",
@@ -98,8 +98,8 @@
                 }
             },
             "manage_api_keys_confirm": {
-                "title": "Delete {count} API keys?",
-                "description": "These keys will be deleted from your central: {keys}.\n\nAny installation or script that uses one of them will be refused by Diagral until it gets a new key. This cannot be undone."
+                "title": "Delete the selected API keys?",
+                "description": "Keys to delete from your central ({count}): {keys}.\n\nAny installation or script that uses one of them will be refused by Diagral until it gets a new key. This cannot be undone."
             },
             "reauth_confirm": {
                 "title": "Restore Diagral access",

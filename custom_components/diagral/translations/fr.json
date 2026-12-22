@@ -3,8 +3,8 @@
         "abort": {
             "already_configured": "L'appareil est déjà configuré",
             "api_key_renewed": "Une nouvelle clé API est utilisée et la précédente a été supprimée.",
-            "api_keys_deleted": "{deleted} clés API ont été supprimées.",
-            "api_keys_partially_deleted": "{deleted} clés API ont été supprimées ; {failed} n'ont pas pu l'être. Réessayez plus tard.",
+            "api_keys_deleted": "Clés API supprimées : {deleted}.",
+            "api_keys_partially_deleted": "Clés API supprimées : {deleted}. Non supprimées : {failed} ; réessayez plus tard.",
             "cannot_connect": "Impossible de joindre Diagral. Réessayez plus tard.",
             "invalid_auth": "Diagral a refusé le compte enregistré. Mettez-le à jour avec Identifiants.",
             "no_changes": "Aucun changement de configuration détecté.",
@@ -98,8 +98,8 @@
                 }
             },
             "manage_api_keys_confirm": {
-                "title": "Supprimer {count} clés API ?",
-                "description": "Ces clés vont être supprimées de votre centrale : {keys}.\n\nToute installation ou script qui utilise l'une d'elles sera refusé par Diagral jusqu'à ce qu'il obtienne une nouvelle clé. Cette action est définitive."
+                "title": "Supprimer les clés API sélectionnées ?",
+                "description": "Clés à supprimer de votre centrale ({count}) : {keys}.\n\nToute installation ou script qui utilise l'une d'elles sera refusé par Diagral jusqu'à ce qu'il obtienne une nouvelle clé. Cette action est définitive."
             },
             "reauth_confirm": {
                 "title": "Rétablir l'accès Diagral",

@@ -1253,6 +1253,19 @@ class TestReconfigureMenu:
         assert steps["manage_api_keys"]["data"]["all_others"]
         assert steps["manage_api_keys_confirm"]["description"]
 
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_deleted_key_counts_read_right_for_one_key(self, language):
+        """A number before a plural noun reads "1 API keys": counts come after."""
+        config = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )["config"]
+        texts = [
+            *config["step"]["manage_api_keys_confirm"].values(),
+            config["abort"]["api_keys_deleted"],
+            config["abort"]["api_keys_partially_deleted"],
+        ]
+        assert not [text for text in texts if re.search(r"\{\w+\} \w", text)]
+
 
 class TestRenewApiKeyStep:
     """The renewal step asks for confirmation, then renews the entry's key."""
