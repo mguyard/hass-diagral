@@ -16,6 +16,7 @@ from custom_components.diagral.const import (
     AUTH_FAILURE_MIN_DURATION,
     AUTH_FAILURE_THRESHOLD,
     CLOCK_OFFSET_THRESHOLD,
+    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     ISSUE_AUTH_FAILURE,
 )
@@ -56,9 +57,23 @@ class TestRecordAuthFailure:
     """The repair waits for refusals that are both repeated and lasting."""
 
     def test_threshold_and_duration_are_the_agreed_ones(self):
-        """Three refusals over at least ten minutes, as decided."""
+        """Three refusals, so three scheduled polls: about ten minutes."""
         assert AUTH_FAILURE_THRESHOLD == 3
-        assert timedelta(minutes=10) == AUTH_FAILURE_MIN_DURATION
+        assert timedelta(minutes=9) == AUTH_FAILURE_MIN_DURATION
+
+    def test_three_scheduled_polls_raise_it_despite_jitter(self, ir):
+        """Polls 5 min apart land a few ms early: the third must still raise it."""
+        hass = make_hass()
+        early = timedelta(milliseconds=400)
+
+        record_at(
+            hass,
+            START,
+            START + timedelta(seconds=DEFAULT_SCAN_INTERVAL) - early,
+            START + timedelta(seconds=2 * DEFAULT_SCAN_INTERVAL) - early,
+        )
+
+        ir.async_create_issue.assert_called_once()
 
     def test_fewer_refusals_raise_nothing(self, ir):
         """Two refusals, however far apart, are not enough."""
@@ -73,7 +88,10 @@ class TestRecordAuthFailure:
         hass = make_hass()
 
         record_at(
-            hass, START, START + timedelta(seconds=5), START + timedelta(minutes=9)
+            hass,
+            START,
+            START + timedelta(seconds=5),
+            START + AUTH_FAILURE_MIN_DURATION - timedelta(seconds=1),
         )
 
         ir.async_create_issue.assert_not_called()

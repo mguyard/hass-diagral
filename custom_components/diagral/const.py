@@ -87,9 +87,12 @@ ISSUE_AUTH_FAILURE = "auth_failure"
 # Every repair issue of an entry, deleted when the entry is disabled or removed
 ENTRY_ISSUES = (*WEBHOOK_ISSUES, ISSUE_AUTH_FAILURE)
 # The lasting-401 repair needs this many refused updates in a row, the first at
-# least this long ago, so setup retries a few seconds apart do not raise it
+# least this long ago, so setup retries a few seconds apart do not raise it. The
+# minute of margin lets scheduled polls that land a few ms early still reach it.
 AUTH_FAILURE_THRESHOLD = 3
-AUTH_FAILURE_MIN_DURATION = timedelta(minutes=10)
+AUTH_FAILURE_MIN_DURATION = timedelta(
+    seconds=DEFAULT_SCAN_INTERVAL * (AUTH_FAILURE_THRESHOLD - 1)
+) - timedelta(minutes=1)
 # The same repair when the host clock is this many seconds or more from Diagral's:
 # a request dated out of Diagral's window gets the same 401. pydiagral measures the
 # offset to about 2 s; a host kept on time by NTP is off by milliseconds.
