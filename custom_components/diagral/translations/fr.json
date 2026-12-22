@@ -27,7 +27,8 @@
             "unknown": "Erreur inattendue",
             "renew_pin_refused": "Diagral a refusé le Master (PIN) code pendant la vérification de la nouvelle clé : aucune clé n'a été conservée. Mettez à jour le PIN avec Identifiants, puis réessayez.",
             "no_api_key_selected": "Choisissez au moins une clé, ou cochez l'option qui supprime toutes les autres clés.",
-            "current_key_not_listed": "Diagral ne liste plus la clé de cette entrée. Renouvelez-la d'abord, avant de supprimer une autre clé."
+            "current_key_not_listed": "Diagral ne liste plus la clé de cette entrée. Renouvelez-la d'abord, avant de supprimer une autre clé.",
+            "clock_offset": "L'horloge de la machine Home Assistant s'écarte de celle de Diagral de {clock_offset} (positif : en avance) : Diagral refuse donc aussi la nouvelle clé. Corrigez l'heure de la machine (NTP), puis réessayez."
         },
         "step": {
             "user": {
@@ -299,12 +300,17 @@
                 "error": {
                     "renew_pin_refused": "Diagral a refusé le Master (PIN) code pendant la vérification de la nouvelle clé : aucune clé n'a été conservée. Mettez à jour le PIN avec Reconfigurer → Identifiants, puis réessayez.",
                     "invalid_auth": "Diagral a refusé le compte enregistré. Mettez-le à jour avec Reconfigurer → Identifiants.",
-                    "cannot_connect": "Impossible de joindre Diagral. Réessayez plus tard."
+                    "cannot_connect": "Impossible de joindre Diagral. Réessayez plus tard.",
+                    "clock_offset": "L'horloge de la machine Home Assistant s'écarte de celle de Diagral de {clock_offset} (positif : en avance) : Diagral refuse donc aussi la nouvelle clé. Corrigez l'heure de la machine (NTP), puis réessayez."
                 },
                 "abort": {
                     "entry_removed": "Cette entrée Diagral n'existe plus."
                 }
             }
+        },
+        "auth_failure_clock": {
+            "title": "L'horloge de la machine Home Assistant est fausse : Diagral refuse {entry_title}",
+            "description": "Diagral répond HTTP 401 à **{entry_title}** depuis plusieurs mises à jour d'affilée, et l'horloge de la machine Home Assistant s'écarte de celle de Diagral de **{clock_offset}** (positif : en avance). Diagral refuse les requêtes datées trop loin de sa propre heure : c'est la cause la plus probable, et renouveler la clé API n'y changerait rien.\n\nRéglez la machine pour qu'elle se mette à l'heure automatiquement (NTP), ou corrigez son heure. Cet avertissement disparaît à la première mise à jour réussie."
         }
     },
     "exceptions": {

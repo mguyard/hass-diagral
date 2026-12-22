@@ -15,8 +15,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
 from . import WebhookUnavailable, register_webhook
-from .api_keys import async_renew_api_key
-from .auth_failures import clear_auth_failures
+from .api_keys import ClockOffsetError, async_renew_api_key
+from .auth_failures import clear_auth_failures, format_clock_offset
 from .const import (
     DOMAIN,
     ISSUE_AUTH_FAILURE,
@@ -133,11 +133,15 @@ class AuthFailureFlow(RepairsFlow):
         """Renew the entry's API key once the user confirms."""
         entry = self.hass.config_entries.async_get_entry(self._entry_id)
         errors: dict[str, str] = {}
+        placeholders = {"entry_title": entry.title if entry is not None else "?"}
         if user_input is not None:
             if entry is None:
                 return self.async_abort(reason="entry_removed")
             try:
                 await async_renew_api_key(self.hass, entry)
+            except ClockOffsetError as err:
+                errors["base"] = "clock_offset"
+                placeholders["clock_offset"] = format_clock_offset(err.offset)
             except PinCodeError:
                 errors["base"] = "renew_pin_refused"
             except AuthenticationError:
@@ -152,9 +156,7 @@ class AuthFailureFlow(RepairsFlow):
             step_id="confirm",
             data_schema=vol.Schema({}),
             errors=errors,
-            description_placeholders={
-                "entry_title": entry.title if entry is not None else "?"
-            },
+            description_placeholders=placeholders,
         )
 
 

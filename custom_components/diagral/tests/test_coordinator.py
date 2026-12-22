@@ -347,9 +347,23 @@ class TestAuthFailureStreak:
 
         assert isinstance(error, UpdateFailed)
         streak.record.assert_called_once_with(
-            coordinator.hass, coordinator.config_entry
+            coordinator.hass, coordinator.config_entry, None
         )
         streak.clear.assert_not_called()
+
+    async def test_refusal_passes_the_measured_clock_offset(self, sleep, streak):
+        """The offset pydiagral measured on the refused answer goes along."""
+        coordinator = TestMissingApiKey.make_refused_coordinator()
+        coordinator.api.clock_offset = 42.0
+
+        await self.refresh(
+            coordinator,
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["STOREDAPIKEY"])],
+        )
+
+        streak.record.assert_called_once_with(
+            coordinator.hass, coordinator.config_entry, 42.0
+        )
 
     async def test_refused_account_hands_over_to_reauthentication(self, sleep, streak):
         """Key and password both refused: only a new password can fix it."""

@@ -10,12 +10,14 @@ from pydiagral.exceptions import (
     APIKeyCreationError,
     APIValidationError,
     DiagralAPIError,
+    PinCodeError,
 )
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .auth_failures import clock_is_off, read_clock_offset
 from .const import (
     CONF_API_KEY,
     CONF_PIN_CODE,
@@ -41,6 +43,15 @@ def mask_api_key(api_key: str) -> str:
     return f"…{api_key[-SHOWN_KEY_CHARACTERS:]}"
 
 
+class ClockOffsetError(Exception):
+    """Diagral refused a signed request and the host clock is far from its own."""
+
+    def __init__(self, offset: float) -> None:
+        """Keep the measured offset, in seconds, positive when ahead."""
+        super().__init__(f"The host clock is {offset:+.0f} s from Diagral's")
+        self.offset = offset
+
+
 def account_client(hass: HomeAssistant, entry: ConfigEntry) -> DiagralAPI:
     """Return a client with the entry's account and PIN, without its API key."""
     return DiagralAPI(
@@ -63,6 +74,8 @@ async def async_renew_api_key(hass: HomeAssistant, entry: ConfigEntry) -> None:
     already be gone, which is often why it is renewed.
 
     Raises:
+        ClockOffsetError: The new key was refused and the host clock is far from
+            Diagral's, which explains it better than the PIN; no key was kept.
         PinCodeError: Diagral refused the stored PIN; no key was kept.
         AuthenticationError: Diagral refused the stored account.
         DiagralAPIError: Any other failure before the new key was stored.
@@ -70,7 +83,14 @@ async def async_renew_api_key(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """
     previous_key = entry.data.get(CONF_API_KEY)
     async with account_client(hass, entry) as diagral:
-        result = await diagral.try_connection(ephemeral=False)
+        try:
+            result = await diagral.try_connection(ephemeral=False)
+        except PinCodeError as err:
+            # pydiagral blames the PIN for any 401 on a key it just created
+            offset = read_clock_offset(diagral)
+            if clock_is_off(offset):
+                raise ClockOffsetError(offset) from err
+            raise
         if result.keys is None:
             raise APIKeyCreationError("Diagral returned no API key")
 

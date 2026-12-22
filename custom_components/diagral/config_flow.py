@@ -43,11 +43,13 @@ from homeassistant.helpers.selector import (
 
 from . import DiagralConfigEntry
 from .api_keys import (
+    ClockOffsetError,
     async_delete_api_keys,
     async_list_api_keys,
     async_renew_api_key,
     mask_api_key,
 )
+from .auth_failures import format_clock_offset
 from .const import (
     ALARMPANEL_CODE_MIN_LENGTH,
     BRAND,
@@ -633,12 +635,16 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Replace the entry's API key once the user confirms."""
         errors: dict[str, str] = {}
+        placeholders: dict[str, str] = {}
         if user_input is not None:
             config_entry = self.hass.config_entries.async_get_entry(
                 self.context["entry_id"]
             )
             try:
                 await async_renew_api_key(self.hass, config_entry)
+            except ClockOffsetError as err:
+                errors["base"] = "clock_offset"
+                placeholders["clock_offset"] = format_clock_offset(err.offset)
             except PinCodeError:
                 errors["base"] = "renew_pin_refused"
             except AuthenticationError:
@@ -652,7 +658,10 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="api_key_renewed")
 
         return self.async_show_form(
-            step_id="renew_api_key", data_schema=vol.Schema({}), errors=errors
+            step_id="renew_api_key",
+            data_schema=vol.Schema({}),
+            errors=errors,
+            description_placeholders=placeholders or None,
         )
 
     async def async_step_manage_api_keys(

@@ -26,7 +26,8 @@ The state is polled every 5 minutes; between two polls, only the webhook brings 
 <Accordion title="Every entity became unavailable" icon="plug">
 1. `health.cloud.connected` is `false`: the refreshes from Diagral fail. `last_error` names the error.
 2. `health.cloud.ping.reachable` is `false`: Diagral does not answer at all. It is an outage, nothing to fix on your side: the entities come back by themselves.
-3. It is `true` and `system` holds `"error": "AuthenticationError"`: Diagral answers but refuses your account. Check your credentials and PIN code with **Reconfigure**, then **Credentials**.
+3. It is `true` and `system` holds `"error": "AuthenticationError"`: Diagral answers but refuses your account. Check your credentials and PIN code with **Reconfigure**, then **Credentials**, or [renew the API key](/integration/setup#renew-the-api-key).
+4. `health.cloud.ping.clock_offset` is 10 or more, or -10 or less: the clock of the Home Assistant host is that many seconds ahead of Diagral's (behind when negative), and Diagral refuses requests dated too far from its own time. Set the host to keep its time automatically (NTP).
 </Accordion>
 
 <Accordion title="The integration does not start" icon="power-off">
@@ -70,7 +71,7 @@ Home Assistant adds its own sections (`home_assistant`, `custom_components`, `in
     "connected": true,
     "last_success": "2026-10-25T19:34:41+00:00",
     "last_error": null,
-    "ping": {"reachable": true, "status": "we're alive", "error": null}
+    "ping": {"reachable": true, "status": "we're alive", "error": null, "clock_offset": 0.4}
   },
   "webhook": {"status": "connected", "last_received": null, "check_interval": 3600},
   "repairs": [],
@@ -83,9 +84,11 @@ Home Assistant adds its own sections (`home_assistant`, `custom_components`, `in
 - `cloud.ping`: whether the Diagral cloud answered when you downloaded the file. It needs no credentials, so it tells two problems apart:
   - `reachable: false` — Diagral or your network does not answer: an outage, nothing to fix on your side.
   - `reachable: true` while `connected` is `false` — the cloud answers but refuses or fails your requests. If `system` holds `"error": "AuthenticationError"`, your credentials or API key are at fault.
+
+  `clock_offset` is how many seconds the clock of the Home Assistant host runs ahead of Diagral's, negative when behind, accurate to about 2 seconds; `null` until measured. From 10 seconds either way, it explains a refused API key.
 - `webhook.status`: the same value as the [Webhook entity](/integration/entities#webhook---details). `last_received` is the time of the last notification, of any type.
 - `repairs`: the repairs open for this entry, such as `webhook_owned_elsewhere`.
-- `api_keys.count`: how many API keys exist for your central. Each setup creates one; a large number means keys left behind by earlier setups.
+- `api_keys.count`: how many API keys exist for your central. Each setup and each renewal creates one; a large number means keys left behind, which you can delete with [Manage the API Keys](/integration/setup#manage-the-api-keys).
 - `unexpected_data`: see [below](/issues/diagnostics#unexpecteddata).
 
 Any part that needs the cloud gives `"error"` with the name of the error instead of failing the whole file, and gives up after 10 seconds.

@@ -27,7 +27,8 @@
             "unknown": "Unexpected error",
             "renew_pin_refused": "Diagral refused the Master (PIN) code while checking the new key, so no key was kept. Update the PIN with Credentials, then try again.",
             "no_api_key_selected": "Choose at least one key, or tick the option to delete every other key.",
-            "current_key_not_listed": "Diagral no longer lists this entry's own key. Renew it first, before deleting any other key."
+            "current_key_not_listed": "Diagral no longer lists this entry's own key. Renew it first, before deleting any other key.",
+            "clock_offset": "The clock of the Home Assistant host differs from Diagral's by {clock_offset} (positive: ahead), so Diagral refuses the new key too. Correct the host time (NTP), then try again."
         },
         "step": {
             "user": {
@@ -299,12 +300,17 @@
                 "error": {
                     "renew_pin_refused": "Diagral refused the Master (PIN) code while checking the new key, so no key was kept. Update the PIN with Reconfigure → Credentials, then try again.",
                     "invalid_auth": "Diagral refused the stored account. Update it with Reconfigure → Credentials.",
-                    "cannot_connect": "Could not reach Diagral. Try again later."
+                    "cannot_connect": "Could not reach Diagral. Try again later.",
+                    "clock_offset": "The clock of the Home Assistant host differs from Diagral's by {clock_offset} (positive: ahead), so Diagral refuses the new key too. Correct the host time (NTP), then try again."
                 },
                 "abort": {
                     "entry_removed": "This Diagral entry no longer exists."
                 }
             }
+        },
+        "auth_failure_clock": {
+            "title": "The clock of the Home Assistant host is wrong: Diagral refuses {entry_title}",
+            "description": "Diagral answers HTTP 401 to **{entry_title}** for several updates in a row, and the clock of the Home Assistant host differs from Diagral's by **{clock_offset}** (positive: ahead). Diagral refuses requests dated too far from its own time, so this is the most likely cause; renewing the API key would not help.\n\nSet the host to keep its time automatically (NTP), or correct its time. This warning disappears at the first successful update."
         }
     },
     "exceptions": {

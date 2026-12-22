@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from custom_components.diagral.api_keys import (
+    ClockOffsetError,
     async_delete_api_keys,
     async_list_api_keys,
     async_renew_api_key,
@@ -279,3 +280,28 @@ class TestDeleteApiKeys:
             await delete_keys(hass, entry, api_cls, ["KEY2", "OLDAPIKEY"])
 
         api.delete_apikey.assert_not_called()
+
+
+class TestRenewWithAFarClock:
+    """A refused check of the new key is blamed on the clock when it is far."""
+
+    async def test_far_clock_is_named_instead_of_the_pin(self):
+        """Pydiagral says PIN; the measured offset says clock."""
+        hass, entry, api_cls, api = make_setup()
+        hass.manager.try_connection.side_effect = PinCodeError("x", status_code=401)
+        api.clock_offset = -42.0
+
+        with pytest.raises(ClockOffsetError) as raised:
+            await renew(hass, entry, api_cls)
+
+        assert raised.value.offset == -42.0
+        hass.manager.update_entry.assert_not_called()
+
+    async def test_close_clock_keeps_the_pin_error(self):
+        """Within the threshold, the PIN stays the explanation."""
+        hass, entry, api_cls, api = make_setup()
+        hass.manager.try_connection.side_effect = PinCodeError("x", status_code=401)
+        api.clock_offset = 1.0
+
+        with pytest.raises(PinCodeError):
+            await renew(hass, entry, api_cls)

@@ -288,3 +288,18 @@ async def test_renewal_aborts_when_the_entry_is_gone():
 
     assert result["type"] == "abort"
     assert result["reason"] == "entry_removed"
+
+
+async def test_far_clock_is_named_by_the_repair():
+    """Renewing with a far clock fails: the repair says why and by how much."""
+    from custom_components.diagral.api_keys import ClockOffsetError
+
+    flow = make_auth_flow(MagicMock(title="fake home (FAKECENTRAL01)"))
+    with patch(
+        "custom_components.diagral.repairs.async_renew_api_key",
+        AsyncMock(side_effect=ClockOffsetError(-42.0)),
+    ):
+        result = await flow.async_step_confirm({})
+
+    assert result["errors"] == {"base": "clock_offset"}
+    assert result["description_placeholders"]["clock_offset"] == "-42 s"

@@ -12,6 +12,7 @@ import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from custom_components.diagral.api_keys import ClockOffsetError
 from custom_components.diagral.config_flow import (
     CannotConnect,
     DiagralConfigFlow,
@@ -1314,6 +1315,23 @@ class TestRenewApiKeyStep:
 
 
 LISTED_KEYS = ["OTHERKEYAAAA1111", "CURRENTKEY9999", "OTHERKEYBBBB2222"]
+
+
+class TestRenewStepClock:
+    """A far clock is named on the renewal step, with its offset."""
+
+    async def test_far_clock_error_shows_the_offset(self):
+        """The error says the clock is the cause and by how much."""
+        flow, _ = TestRenewApiKeyStep.make_flow()
+
+        with patch(
+            "custom_components.diagral.config_flow.async_renew_api_key",
+            AsyncMock(side_effect=ClockOffsetError(42.0)),
+        ):
+            result = await flow.async_step_renew_api_key({})
+
+        assert result["errors"] == {"base": "clock_offset"}
+        assert result["description_placeholders"] == {"clock_offset": "+42 s"}
 
 
 class TestManageApiKeys:

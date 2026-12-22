@@ -8,11 +8,14 @@ from unittest.mock import MagicMock, patch
 
 from custom_components.diagral.auth_failures import (
     clear_auth_failures,
+    format_clock_offset,
+    read_clock_offset,
     record_auth_failure,
 )
 from custom_components.diagral.const import (
     AUTH_FAILURE_MIN_DURATION,
     AUTH_FAILURE_THRESHOLD,
+    CLOCK_OFFSET_THRESHOLD,
     DOMAIN,
     ISSUE_AUTH_FAILURE,
 )
@@ -30,14 +33,16 @@ def ir():
         yield mock
 
 
-def record_at(hass: MagicMock, *moments: datetime) -> None:
+def record_at(
+    hass: MagicMock, *moments: datetime, clock_offset: float | None = None
+) -> None:
     """Record one refused update at each moment."""
     for moment in moments:
         with patch(
             "custom_components.diagral.auth_failures.dt_util.utcnow",
             return_value=moment,
         ):
-            record_auth_failure(hass, ENTRY)
+            record_auth_failure(hass, ENTRY, clock_offset)
 
 
 def make_hass() -> MagicMock:
@@ -159,7 +164,88 @@ def test_repair_is_translated(language):
     assert fix_flow["step"]["confirm"]["description"]
     assert set(fix_flow["error"]) == {
         "renew_pin_refused",
+        "clock_offset",
         "invalid_auth",
         "cannot_connect",
     }
     assert fix_flow["abort"]["entry_removed"]
+
+
+LASTING = (START, START + timedelta(minutes=5), START + timedelta(minutes=10))
+
+
+class TestClockOffset:
+    """A host clock far from Diagral's is named as the cause."""
+
+    def test_threshold_is_the_agreed_one(self):
+        """Ten seconds: far above the 2 s accuracy, far below any sane window."""
+        assert CLOCK_OFFSET_THRESHOLD == 10
+
+    @pytest.mark.parametrize(
+        ("offset", "shown"),
+        [(42.4, "+42 s"), (-30.6, "-31 s"), (10.0, "+10 s")],
+        ids=["ahead", "behind", "at-threshold"],
+    )
+    def test_far_clock_raises_the_clock_repair(self, ir, offset, shown):
+        """The repair names the offset and offers no renewal: it would not help."""
+        hass = make_hass()
+
+        record_at(hass, *LASTING, clock_offset=offset)
+
+        kwargs = ir.async_create_issue.call_args.kwargs
+        assert kwargs["translation_key"] == "auth_failure_clock"
+        assert kwargs["is_fixable"] is False
+        assert kwargs["translation_placeholders"] == {
+            "entry_title": ENTRY.title,
+            "clock_offset": shown,
+        }
+
+    @pytest.mark.parametrize(
+        "offset", [None, 9.9, -2.0], ids=["unknown", "near", "small"]
+    )
+    def test_close_or_unknown_clock_keeps_the_renewal_repair(self, ir, offset):
+        """Unknown is not "fine", but nothing points at the clock either."""
+        hass = make_hass()
+
+        record_at(hass, *LASTING, clock_offset=offset)
+
+        kwargs = ir.async_create_issue.call_args.kwargs
+        assert kwargs["translation_key"] == ISSUE_AUTH_FAILURE
+        assert kwargs["is_fixable"] is True
+
+    @pytest.mark.parametrize(
+        ("api", "expected"),
+        [
+            (SimpleNamespace(clock_offset=1.5), 1.5),
+            (SimpleNamespace(clock_offset=None), None),
+            (SimpleNamespace(), None),
+            (MagicMock(), None),
+        ],
+        ids=["measured", "not-yet", "older-pydiagral", "not-a-number"],
+    )
+    def test_reading_the_offset_tolerates_any_client(self, api, expected):
+        """Pydiagral before clock_offset, or a mock, reads as unknown."""
+        assert read_clock_offset(api) == expected
+
+    def test_format_shows_the_sign(self):
+        """Positive is ahead of Diagral, negative behind."""
+        assert format_clock_offset(3.2) == "+3 s"
+        assert format_clock_offset(-3.7) == "-4 s"
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_clock_repair_is_translated(language):
+    """The clock variant says the offset and has no fix flow."""
+    issues = json.loads(
+        (
+            pathlib.Path(__file__).parent.parent / "translations" / f"{language}.json"
+        ).read_text(encoding="utf-8")
+    )["issues"]
+    issue = issues["auth_failure_clock"]
+    assert "{entry_title}" in issue["title"]
+    assert "{clock_offset}" in issue["description"]
+    assert "fix_flow" not in issue
+    assert (
+        "{clock_offset}"
+        in issues[ISSUE_AUTH_FAILURE]["fix_flow"]["error"]["clock_offset"]
+    )

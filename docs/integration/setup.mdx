@@ -116,6 +116,8 @@ If Diagral answers HTTP 401 three updates in a row, over at least 10 minutes, wh
 - the Master (PIN) code changed: update it with `Reconfigure`, then **Credentials**;
 - the clock of the Home Assistant host is wrong: Diagral refuses requests dated too far from its own time, so check that the host sets its time automatically (NTP).
 
+When the integration measures that the host clock is 10 seconds or more from Diagral's, the repair says so with the offset instead, and offers no renewal: a new key would be refused the same way. Renewing from `Reconfigure` also names the clock when it is the cause.
+
 The repair disappears at the first successful update, when Home Assistant asks for [re-authentication](/integration/setup#re-authentication) instead, when the integration is disabled or removed, and when Home Assistant restarts.
 
 ## Manage the API Keys

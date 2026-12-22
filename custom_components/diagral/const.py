@@ -90,6 +90,11 @@ ENTRY_ISSUES = (*WEBHOOK_ISSUES, ISSUE_AUTH_FAILURE)
 # least this long ago, so setup retries a few seconds apart do not raise it
 AUTH_FAILURE_THRESHOLD = 3
 AUTH_FAILURE_MIN_DURATION = timedelta(minutes=10)
+# The same repair when the host clock is this many seconds or more from Diagral's:
+# a request dated out of Diagral's window gets the same 401. pydiagral measures the
+# offset to about 2 s; a host kept on time by NTP is off by milliseconds.
+ISSUE_AUTH_FAILURE_CLOCK = "auth_failure_clock"
+CLOCK_OFFSET_THRESHOLD = 10
 
 # State of an entry's webhook, reported by its diagnostic entities
 WEBHOOK_CONNECTED = "connected"
