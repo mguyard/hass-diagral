@@ -31,6 +31,8 @@ The state is polled every 5 minutes; between two polls, only the webhook brings 
 </Accordion>
 
 <Accordion title="The integration does not start" icon="power-off">
+If the integration shows *The stored Diagral configuration is invalid*, a stored value such as the serial ID has a format Diagral refuses: remove the integration and add it again. Retrying cannot fix it.
+
 Home Assistant offers no diagnostics download until the integration has loaded: the logs are the place to look, see [Debug Logging](/issues#debug-logging). When reporting the issue, write N/A in the diagnostics field.
 </Accordion>
 
@@ -66,14 +68,14 @@ Home Assistant adds its own sections (`home_assistant`, `custom_components`, `in
 
 ```json
 "health": {
-  "pydiagral": "2.0.0-beta.4",
+  "pydiagral": "2.0.0-beta.5",
   "cloud": {
     "connected": true,
     "last_success": "2026-10-25T19:34:41+00:00",
     "last_error": null,
     "ping": {"reachable": true, "status": "we're alive", "error": null, "clock_offset": 0.4}
   },
-  "webhook": {"status": "connected", "last_received": null, "check_interval": 3600},
+  "webhook": {"status": "connected", "refusal": null, "last_received": null, "check_interval": 3600},
   "repairs": [],
   "unexpected_data": [],
   "api_keys": {"count": 1, "error": null}
@@ -86,7 +88,7 @@ Home Assistant adds its own sections (`home_assistant`, `custom_components`, `in
   - `reachable: true` while `connected` is `false` — the cloud answers but refuses or fails your requests. If `system` holds `"error": "AuthenticationError"`, your credentials or API key are at fault.
 
   `clock_offset` is how many seconds the clock of the Home Assistant host runs ahead of Diagral's, negative when behind, accurate to about 2 seconds; `null` until measured. From 10 seconds either way, it explains a refused API key.
-- `webhook.status`: the same value as the [Webhook entity](/integration/entities#webhook---details). `last_received` is the time of the last notification, of any type.
+- `webhook.status`: the same value as the [Webhook entity](/integration/entities#webhook---details). `refusal` is the reason Diagral gave when it last refused the webhook address, such as `Webhook endpoint answered 404`; `null` otherwise. `last_received` is the time of the last notification, of any type.
 - `repairs`: the repairs open for this entry, such as `webhook_owned_elsewhere`.
 - `api_keys.count`: how many API keys exist for your central. Each setup and each renewal creates one; a large number means keys left behind, which you can delete with [Manage the API Keys](/integration/setup#manage-the-api-keys).
 - `unexpected_data`: see [below](/issues/diagnostics#unexpecteddata).
