@@ -7,6 +7,10 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from custom_components.diagral import coordinator as coordinator_module
 from custom_components.diagral.const import (
+    CONF_API_KEY,
+    CONF_SERIAL_ID,
+    DIAGRAL_VENDOR,
+    INTERACTIVE_REQUEST_TIMEOUT,
     PING_TIMEOUT,
     READ_ATTEMPT_TIMEOUTS,
     READ_RETRY_BUDGET,
@@ -17,11 +21,14 @@ from pydiagral.exceptions import (
     AuthenticationError,
     ClientError,
     DiagralAPIError,
+    PinCodeError,
     ServerError,
     ValidationError,
 )
 import pytest
 
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 OLD_DATA = {"system_status": "old"}
@@ -46,6 +53,11 @@ def make_coordinator(data=OLD_DATA):
     coordinator.api.get_system_status = AsyncMock(return_value=MagicMock())
     coordinator.api.get_anomalies = AsyncMock(return_value={})
     coordinator._update_device_info = AsyncMock()
+    coordinator.hass = MagicMock()
+    coordinator.hass.data = {}
+    coordinator.config_entry = SimpleNamespace(
+        entry_id="entry1", title="fake home (FAKECENTRAL01)", data={}
+    )
     return coordinator
 
 
@@ -120,6 +132,291 @@ class TestRetries:
         coordinator.api.get_system_status.return_value = None
         assert await coordinator._async_update_data() is OLD_DATA
         sleep.assert_not_awaited()
+
+
+class TestMissingApiKey:
+    """Only a confirmed missing key should start Home Assistant reauthentication."""
+
+    @staticmethod
+    def make_refused_coordinator() -> DiagralDataUpdateCoordinator:
+        """Return a refused read for an entry with a stored key."""
+        coordinator = make_coordinator()
+        coordinator.config_entry = SimpleNamespace(
+            entry_id="entry1",
+            title="fake home (FAKECENTRAL01)",
+            data={
+                CONF_SERIAL_ID: "FAKECENTRAL01",
+                CONF_USERNAME: "user@example.com",
+                CONF_PASSWORD: "PASSWORD",
+                CONF_API_KEY: "STOREDAPIKEY",
+            },
+        )
+        coordinator.api.session = object()
+        coordinator.api.get_system_status.side_effect = AuthenticationError(
+            "HTTP 401", status_code=401
+        )
+        return coordinator
+
+    @staticmethod
+    def account_client(systems: list) -> tuple[MagicMock, MagicMock]:
+        """Return an offline fresh account client and its class."""
+        account_api = MagicMock()
+        account_api.get_systems = AsyncMock(return_value=systems)
+        api_cls = MagicMock()
+        api_cls.return_value.__aenter__ = AsyncMock(return_value=account_api)
+        api_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+        return api_cls, account_api
+
+    async def test_http_401_with_absent_key_requests_reauthentication(self, sleep):
+        """A refused read and absent key identify a credential the user can renew."""
+        coordinator = self.make_refused_coordinator()
+        api_cls, account_api = self.account_client(
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["OTHERKEY"])]
+        )
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(ConfigEntryAuthFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        assert coordinator.api.get_system_status.await_count == 1
+        assert api_cls.call_args.kwargs == {
+            "username": "user@example.com",
+            "password": "PASSWORD",
+            "session": coordinator.api.session,
+            "vendor": DIAGRAL_VENDOR,
+            "request_timeout": INTERACTIVE_REQUEST_TIMEOUT,
+        }
+        sleep.assert_not_awaited()
+
+    async def test_http_401_with_still_valid_key_remains_update_failure(self, sleep):
+        """A 401 alone cannot prove that the stored API key needs replacing."""
+        coordinator = self.make_refused_coordinator()
+        api_cls, account_api = self.account_client(
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["STOREDAPIKEY"])]
+        )
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        sleep.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "systems",
+        [
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=None)],
+            [
+                SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=[]),
+                SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=[]),
+            ],
+        ],
+        ids=["missing-key-list", "ambiguous-central"],
+    )
+    async def test_inconclusive_key_list_does_not_request_reauth(self, sleep, systems):
+        """Malformed or ambiguous account data cannot prove key absence."""
+        coordinator = self.make_refused_coordinator()
+        api_cls, account_api = self.account_client(systems)
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        sleep.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            (CONF_SERIAL_ID, None),
+            (CONF_API_KEY, ""),
+            (CONF_API_KEY, None),
+        ],
+        ids=["missing-serial", "empty-key", "missing-key"],
+    )
+    async def test_malformed_stored_key_cannot_trigger_reauth(
+        self, sleep, field, value
+    ):
+        """An incomplete entry cannot prove that the cloud removed its key."""
+        coordinator = self.make_refused_coordinator()
+        coordinator.config_entry.data[field] = value
+        api_cls, account_api = self.account_client(
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["OTHERKEY"])]
+        )
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        sleep.assert_not_awaited()
+
+    async def test_failed_account_lookup_cannot_trigger_reauth(self, sleep):
+        """A 401 followed by an account outage does not prove a missing key."""
+        coordinator = self.make_refused_coordinator()
+        api_cls, account_api = self.account_client([])
+        account_api.get_systems.side_effect = ClientError("Account lookup failed")
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        account_api.get_systems.assert_awaited_once_with()
+        assert coordinator.last_error == "AuthenticationError"
+        sleep.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            AuthenticationError("HTTP 403", status_code=403),
+            PinCodeError("PIN refused", status_code=401),
+        ],
+        ids=["not-401", "pin-refused"],
+    )
+    async def test_other_auth_failures_do_not_check_api_key(self, sleep, error):
+        """Only an account 401 calls the independent key check."""
+        coordinator = make_coordinator()
+        coordinator.api.get_system_status.side_effect = error
+        api_cls = MagicMock()
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        api_cls.assert_not_called()
+        sleep.assert_not_awaited()
+
+
+@pytest.fixture
+def streak():
+    """Record the calls that count refusals or end their streak."""
+    with (
+        patch("custom_components.diagral.coordinator.record_auth_failure") as record,
+        patch("custom_components.diagral.coordinator.clear_auth_failures") as clear,
+    ):
+        yield SimpleNamespace(record=record, clear=clear)
+
+
+class TestAuthFailureStreak:
+    """Refusals that a renewal may fix are counted; a success ends them."""
+
+    @staticmethod
+    async def refresh(coordinator, systems=None, lookup_error=None):
+        """Run one refresh whose account lookup answers systems or fails."""
+        api_cls, account_api = TestMissingApiKey.account_client(systems or [])
+        if lookup_error is not None:
+            account_api.get_systems.side_effect = lookup_error
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises((UpdateFailed, ConfigEntryAuthFailed)) as raised,
+        ):
+            await coordinator._async_update_data()
+        return raised.value
+
+    @pytest.mark.parametrize(
+        ("systems", "lookup_error"),
+        [
+            (
+                [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["STOREDAPIKEY"])],
+                None,
+            ),
+            (None, ClientError("Account lookup failed")),
+        ],
+        ids=["key-still-listed", "list-unreadable"],
+    )
+    async def test_refusal_with_a_doubtful_key_is_counted(
+        self, sleep, streak, systems, lookup_error
+    ):
+        """The key may be fine or not: count the refusal toward the repair."""
+        coordinator = TestMissingApiKey.make_refused_coordinator()
+
+        error = await self.refresh(coordinator, systems, lookup_error)
+
+        assert isinstance(error, UpdateFailed)
+        streak.record.assert_called_once_with(
+            coordinator.hass, coordinator.config_entry, None
+        )
+        streak.clear.assert_not_called()
+
+    async def test_refusal_passes_the_measured_clock_offset(self, sleep, streak):
+        """The offset pydiagral measured on the refused answer goes along."""
+        coordinator = TestMissingApiKey.make_refused_coordinator()
+        coordinator.api.clock_offset = 42.0
+
+        await self.refresh(
+            coordinator,
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["STOREDAPIKEY"])],
+        )
+
+        streak.record.assert_called_once_with(
+            coordinator.hass, coordinator.config_entry, 42.0
+        )
+
+    async def test_refused_account_hands_over_to_reauthentication(self, sleep, streak):
+        """Key and password both refused: only a new password can fix it."""
+        coordinator = TestMissingApiKey.make_refused_coordinator()
+
+        error = await self.refresh(
+            coordinator, lookup_error=AuthenticationError("Login", status_code=401)
+        )
+
+        assert isinstance(error, ConfigEntryAuthFailed)
+        streak.clear.assert_called_once_with(coordinator.hass, "entry1")
+        streak.record.assert_not_called()
+
+    async def test_absent_key_hands_over_to_reauthentication(self, sleep, streak):
+        """Home Assistant raises its own repair: ours is withdrawn."""
+        coordinator = TestMissingApiKey.make_refused_coordinator()
+
+        error = await self.refresh(
+            coordinator,
+            [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["OTHERKEY"])],
+        )
+
+        assert isinstance(error, ConfigEntryAuthFailed)
+        streak.clear.assert_called_once_with(coordinator.hass, "entry1")
+        streak.record.assert_not_called()
+
+    async def test_success_ends_the_streak(self, sleep, streak):
+        """A successful read withdraws the repair."""
+        coordinator = make_coordinator()
+
+        await coordinator._async_update_data()
+
+        streak.clear.assert_called_once_with(coordinator.hass, "entry1")
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            TimeoutError(),
+            ServerError("HTTP 500"),
+            AuthenticationError("HTTP 403", status_code=403),
+        ],
+        ids=["timeout", "server-error", "forbidden"],
+    )
+    async def test_other_failures_leave_the_streak(self, sleep, streak, error):
+        """Neither counted nor ended: they say nothing about the credentials."""
+        coordinator = make_coordinator()
+        coordinator.api.get_system_status.side_effect = error
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        streak.record.assert_not_called()
+        streak.clear.assert_not_called()
 
 
 class TestDeadlines:

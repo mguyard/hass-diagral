@@ -86,6 +86,76 @@ Please check your Home Assistant logs to ensure there are no errors related to t
 [![Open your Home Assistant instance and view your Home Assistant logs.](https://my.home-assistant.io/badges/logs.svg)](https://my.home-assistant.io/redirect/logs/?)
 </Success>
 
+## Reconfigure the Integration
+
+Go to [the integration configuration](https://my.home-assistant.io/redirect/integration/?domain=diagral), click on the 3 vertical dots icon and select `Reconfigure`. A menu asks what you want to change:
+
+<Image src="/images/reconfigure-menu.png" alt="Reconfigure menu" />
+
+| Choice | What it does | When to use it |
+|---|---|---|
+| **Credentials** | Updates the e-mail address, the password or the Master (PIN) code of the entry. A field left empty keeps the stored value. | You changed your Diagral password or PIN code. |
+| **Renew the API key** | Creates a new API key for this central, checks it, switches the entry to it and deletes the previous one. See [Renew the API Key](/integration/setup#renew-the-api-key). | Diagral rejects the key (HTTP 401), or you want a fresh key. |
+| **Manage API keys** | Lists the other API keys of this central and deletes the ones you tick. See [Manage the API Keys](/integration/setup#manage-the-api-keys). | Keys piled up after several setups or renewals. |
+
+Each choice keeps the entry, its entities, options and automations.
+
+## Renew the API Key
+
+The integration talks to Diagral with an API key it created for your central during setup. If Diagral stops accepting that key, for example after keys were deleted or invalidated on the Diagral side, renew it without removing the integration:
+
+1. Open [`Reconfigure`](/integration/setup#reconfigure-the-integration).
+2. Choose **Renew the API key**, then confirm.
+
+<Image src="/images/reconfigure-renew-api-key.png" alt="Renew the API key" />
+
+The integration creates a new key and checks it against your central. Then it saves the key to the existing entry and reloads the integration, webhook included. The previous key is deleted last: if Diagral cannot delete it, for example because it is already gone, the integration only logs a warning. Entities, options and automations are kept.
+
+If Diagral refuses the Master (PIN) code while checking the new key, no key is kept: update the PIN with **Credentials** first.
+
+### Re-authentication
+
+If Diagral rejects the stored API key with HTTP 401, Home Assistant checks the key list of that central with your account. It asks you to re-authenticate the integration when:
+
+- the list confirms the stored key is absent, or
+- Diagral refuses the account password itself.
+
+Open the request, type the new password or Master (PIN) code if they changed (leave a field empty to keep the stored value), and confirm. If the stored key is missing, a replacement is created and checked the same way. No key is created before you confirm, and no SMS code is needed.
+
+The password is only used to manage API keys: changing it on the Diagral side does not stop the integration while its key works.
+
+### Repair when Diagral keeps refusing the key
+
+If Diagral answers HTTP 401 three updates in a row while the key is still listed (about 10 minutes, as the integration polls every 5 minutes), a repair appears in **Settings > System > Repairs** and a warning is written in the logs. The entities stay unavailable while this lasts. The repair lists the likely causes:
+
+- the key or its secret is no longer accepted: open the repair and confirm to renew the key, as above;
+- the Master (PIN) code changed: update it with `Reconfigure`, then **Credentials**;
+- the clock of the Home Assistant host is wrong: Diagral refuses requests dated too far from its own time, so check that the host sets its time automatically (NTP).
+
+When the integration measures that the host clock is 10 seconds or more from Diagral's, the repair says so with the offset instead, and offers no renewal: a new key would be refused the same way. Renewing from `Reconfigure` also names the clock when it is the cause.
+
+The repair disappears at the first successful update, when Home Assistant asks for [re-authentication](/integration/setup#re-authentication) instead, when the integration is disabled or removed, and when Home Assistant restarts.
+
+## Manage the API Keys
+
+Every setup of the integration, and every renewal, creates an API key. Keys that nothing uses anymore can pile up on your central. To delete some:
+
+1. Open [`Reconfigure`](/integration/setup#reconfigure-the-integration).
+2. Choose **Manage API keys**.
+3. Tick the keys to delete, or tick the option that deletes every key except this entry's, then confirm.
+
+<Image src="/images/reconfigure-manage-api-keys.png" alt="Manage API keys" />
+
+A last screen lists the keys about to be deleted and asks for confirmation.
+
+<Image src="/images/reconfigure-delete-api-keys.png" alt="Confirm the deletion of API keys" />
+
+Keys are shown only by their last 4 characters. The key this entry uses is named in the description and cannot be ticked. If Diagral no longer lists it, the form says so: renew it first.
+
+<Warning>
+Diagral does not say which installation or script uses a key. If another Home Assistant, a script or a test instance shares this central, deleting its key cuts it off until it gets a new one.
+</Warning>
+
 ## Options
 
 You can customize your integration experience through various options.

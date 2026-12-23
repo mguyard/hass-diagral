@@ -25,8 +25,12 @@ rules:
   runtime-data: done
   test-before-configure: done
   test-before-setup:
-    status: todo
-    comment: a refused login ends as ConfigEntryNotReady and is retried forever, not ConfigEntryAuthFailed
+    status: done
+    comment: >-
+      the first refresh raises ConfigEntryAuthFailed when a 401 comes with a stored key
+      the account no longer lists or with a refused account password; a 401 Diagral
+      gives no cause for (wrong secret, PIN, host clock) stays ConfigEntryNotReady and
+      raises the auth_failure repair once it lasts
   unique-config-entry: done
 
   # Silver
@@ -44,7 +48,11 @@ rules:
   parallel-updates:
     status: todo
     comment: PARALLEL_UPDATES is not set on the platforms
-  reauthentication-flow: todo
+  reauthentication-flow:
+    status: done
+    comment: >-
+      reauth_confirm takes a new password and PIN, renews a missing key, and updates
+      the same entry; the username is not editable there, so the account cannot change
   test-coverage:
     status: todo
     comment: 85.8% measured on 2026-10-25; sensor.py at 73%, coordinator.py at 80%
