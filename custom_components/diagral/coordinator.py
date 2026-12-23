@@ -174,13 +174,13 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
                 )
             raise UpdateFailed(f"Error communicating with API: {err}") from err
 
-        self.last_success = dt_util.utcnow()
         clear_auth_failures(self.hass, self.config_entry.entry_id)
         self.last_error = None
 
         if updated_data is None:
             _LOGGER.debug("Received invalid data from API, keeping old data")
             return self.data
+        self.last_success = dt_util.utcnow()
         self.data = updated_data
         await self._update_device_info()
         return updated_data

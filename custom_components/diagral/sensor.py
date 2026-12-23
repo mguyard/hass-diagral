@@ -81,6 +81,14 @@ HEALTH_SENSORS: tuple[DiagralHealthSensorEntityDescription, ...] = (
         entity_registry_enabled_default=False,
         value_fn=lambda coordinator: coordinator.last_webhook,
     ),
+    DiagralHealthSensorEntityDescription(
+        key="last_update",
+        translation_key="last_update",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda coordinator: coordinator.last_success,
+    ),
 )
 
 

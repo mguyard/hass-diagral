@@ -83,7 +83,7 @@ Home Assistant adds its own sections (`home_assistant`, `custom_components`, `in
 }
 ```
 
-- `cloud.connected`: whether the last refresh from the Diagral cloud succeeded. `last_error` names the error of the last failure, such as `TimeoutError` or `ServerError`.
+- `cloud.connected`: whether the last refresh from the Diagral cloud succeeded. `last_success` is the time of the last valid read, the same value as the [Last update entity](/integration/entities#last-update---details). `last_error` names the error of the last failure, such as `TimeoutError` or `ServerError`.
 - `cloud.ping`: whether the Diagral cloud answered when you downloaded the file. It needs no credentials, so it tells two problems apart:
   - `reachable: false` — Diagral or your network does not answer: an outage, nothing to fix on your side.
   - `reachable: true` while `connected` is `false` — the cloud answers but refuses or fails your requests. If `system` holds `"error": "AuthenticationError"`, your credentials or API key are at fault.

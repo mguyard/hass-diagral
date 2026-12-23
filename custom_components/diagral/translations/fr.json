@@ -180,6 +180,9 @@
             },
             "last_webhook": {
                 "name": "Dernier webhook"
+            },
+            "last_update": {
+                "name": "Dernière mise à jour"
             }
         }
     },
