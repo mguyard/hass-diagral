@@ -284,7 +284,7 @@
                 "step": {
                     "confirm": {
                         "title": "Retry the Diagral webhook registration",
-                        "description": "Home Assistant could not register its webhook with the Diagral cloud for **{entry_title}**, so it does not receive Diagral events. Intrusion alerts only arrive this way: the alarm panel cannot show *triggered* while this lasts. Polling still updates the arming state every 5 minutes.\n\nThis usually comes from a temporary outage of the Diagral cloud or of Home Assistant Cloud. Confirm below to try again; reloading the integration does the same."
+                        "description": "Home Assistant could not register its webhook with the Diagral cloud for **{entry_title}**, so Diagral events may not arrive. Intrusion alerts only arrive this way: the alarm panel may not show *triggered* while this lasts. Polling still updates the arming state every 5 minutes.\n\nThis usually comes from a temporary outage of the Diagral cloud or of Home Assistant Cloud. Confirm below to try again; reloading the integration does the same."
                     }
                 },
                 "abort": {
