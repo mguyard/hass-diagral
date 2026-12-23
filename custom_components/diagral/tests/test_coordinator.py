@@ -569,6 +569,17 @@ class TestHealth:
             await coordinator._async_update_data()
         assert coordinator.last_error == "ServerError"
 
+    async def test_unusable_answer_keeps_the_last_valid_read_time(self, sleep):
+        """Old data kept after an unusable answer is not a new reading."""
+        coordinator = make_coordinator()
+        await coordinator._async_update_data()
+        valid_read, valid_data = coordinator.last_success, coordinator.data
+
+        coordinator.api.get_system_status.return_value = None
+        assert await coordinator._async_update_data() is valid_data
+
+        assert coordinator.last_success == valid_read
+
     async def test_answered_ping_marks_the_cloud_reachable(self, sleep):
         """Each refresh pings the cloud, whatever the credentials."""
         coordinator = make_coordinator()
