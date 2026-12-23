@@ -46,6 +46,8 @@ DIAGRAL_REQUEST_TIMEOUT = max(READ_ATTEMPT_TIMEOUTS)
 DIAGRAL_VENDOR = "DIAGRAL"
 # A user is waiting on these calls: Diagral stalls now and then, so fail fast.
 INTERACTIVE_REQUEST_TIMEOUT = 10
+# Anomalies are secondary: a stalled read must not hold the alarm state back
+ANOMALIES_READ_TIMEOUT = 20
 LIST_SERIALS_ATTEMPTS = 2
 
 SERIAL_GUIDE_URL = "https://docs.page/mguyard/hass-diagral/integration/setup#finding-your-system-serial-id"

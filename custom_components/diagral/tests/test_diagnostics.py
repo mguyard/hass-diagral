@@ -122,6 +122,7 @@ def make_entry() -> MagicMock:
     coordinator.webhook_refusal = "Webhook endpoint answered 500"
     coordinator.last_webhook = None
     coordinator.central_connected = False
+    coordinator.anomalies_available = True
     device = SimpleNamespace(index=1, label=SECRETS["device"])
     coordinator.data = {
         "system_status": SimpleNamespace(status="GROUP", activated_groups=[1, 2]),
@@ -207,6 +208,17 @@ async def test_diagnostics_report_health_and_counts():
         "devices": {"cameras": 0, "commands": 0, "sensors": 2, "sirens": 1},
         "anomalies": 1,
     }
+
+
+async def test_unread_anomalies_are_not_counted_as_none():
+    """Anomalies Diagral did not give are unknown, not zero."""
+    entry = make_entry()
+    entry.runtime_data.coordinator.anomalies_available = False
+    entry.runtime_data.coordinator.data["anomalies"] = None
+
+    result = await run_diagnostics(entry=entry)
+
+    assert result["alarm"]["anomalies"] is None
 
 
 @pytest.mark.parametrize(

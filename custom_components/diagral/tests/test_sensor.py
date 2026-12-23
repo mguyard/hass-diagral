@@ -425,6 +425,35 @@ class TestHealthSensors:
         assert translations["last_update"]["name"]
 
 
+class TestAnomaliesAvailability:
+    """Only the anomaly sensor follows the anomaly read."""
+
+    @pytest.mark.parametrize(
+        ("key", "available"),
+        [("anomalies", False), ("active_groups", True)],
+        ids=["anomalies", "active-groups"],
+    )
+    def test_failed_anomaly_read(self, key, available):
+        """Unknown anomalies are unavailable, never zero; groups stay shown."""
+        sensor = make_sensor_mock()
+        sensor.entity_description = next(d for d in SENSORS if d.key == key)
+        sensor.coordinator = MagicMock(
+            last_update_success=True, anomalies_available=False
+        )
+
+        assert sensor.available is available
+
+    def test_read_anomalies_are_available(self):
+        """Read anomalies, even none, are shown."""
+        sensor = make_sensor_mock()
+        sensor.entity_description = next(d for d in SENSORS if d.key == "anomalies")
+        sensor.coordinator = MagicMock(
+            last_update_success=True, anomalies_available=True
+        )
+
+        assert sensor.available is True
+
+
 def make_live_sensor(key: str, data: dict) -> DiagralSensor:
     """Return the sensor of the given key, reading the given coordinator data."""
     sensor = make_sensor_mock()

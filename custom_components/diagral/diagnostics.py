@@ -108,7 +108,9 @@ async def async_get_config_entry_diagnostics(
             "unexpected_data": _unexpected_data(),
             "api_keys": api_keys,
         },
-        "alarm": _alarm_summary(coordinator.data or {}),
+        "alarm": _alarm_summary(
+            coordinator.data or {}, coordinator.anomalies_available
+        ),
         "system": system,
         "automatisms": automatisms,
         "api_shape": api.response_shapes(),
@@ -269,7 +271,7 @@ def _lists(model: Any) -> dict[str, list]:
     }
 
 
-def _alarm_summary(data: dict[str, Any]) -> dict[str, Any]:
+def _alarm_summary(data: dict[str, Any], anomalies_read: bool) -> dict[str, Any]:
     """Describe the alarm with states and counts only: labels name the home."""
     status = data.get("system_status")
     return {
@@ -280,7 +282,7 @@ def _alarm_summary(data: dict[str, Any]) -> dict[str, Any]:
             kind: len(devices)
             for kind, devices in _lists(data.get("devices_infos")).items()
         },
-        "anomalies": sum(
-            len(items) for items in _lists(data.get("anomalies")).values()
-        ),
+        "anomalies": sum(len(items) for items in _lists(data.get("anomalies")).values())
+        if anomalies_read
+        else None,
     }

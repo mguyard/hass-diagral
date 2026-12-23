@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from custom_components.diagral import coordinator as coordinator_module
 from custom_components.diagral.const import (
+    ANOMALIES_READ_TIMEOUT,
     CONF_API_KEY,
     CONF_SERIAL_ID,
     DIAGRAL_VENDOR,
@@ -763,6 +764,63 @@ class TestCentralConnection:
     def test_only_a_known_offline_central_is_final(self, error, transient):
         """The 503 may also be a Diagral fault, so it is still retried."""
         assert is_transient_error(error) is transient
+
+
+class TestAnomaliesApart:
+    """A failed anomaly read hides the anomalies, not the alarm."""
+
+    @pytest.mark.parametrize("error", TRANSIENT_ERRORS, ids=TRANSIENT_IDS)
+    async def test_failed_read_keeps_the_alarm(self, sleep, error):
+        """The refresh succeeds without retrying; only the anomalies are unknown."""
+        coordinator = make_coordinator()
+        coordinator.api.get_anomalies.side_effect = error
+
+        data = await coordinator._async_update_data()
+
+        assert data["anomalies"] is None
+        assert coordinator.anomalies_available is False
+        assert data["system_status"] is coordinator.api.get_system_status.return_value
+        coordinator.api.get_system_status.assert_awaited_once()
+        sleep.assert_not_awaited()
+
+    async def test_slow_read_is_cut_short(self, sleep):
+        """A stalled anomaly read gives up on its own deadline."""
+        coordinator = make_coordinator()
+
+        async def hang() -> None:
+            await asyncio.Event().wait()
+
+        coordinator.api.get_anomalies.side_effect = hang
+        with patch.object(coordinator_module, "ANOMALIES_READ_TIMEOUT", 0.01):
+            data = await coordinator._async_update_data()
+
+        assert data["anomalies"] is None
+        assert coordinator.anomalies_available is False
+
+    async def test_next_read_brings_them_back(self, sleep):
+        """Anomalies are available again as soon as they are read."""
+        coordinator = make_coordinator()
+        coordinator.api.get_anomalies.side_effect = ServerError("HTTP 503")
+        await coordinator._async_update_data()
+
+        coordinator.api.get_anomalies.side_effect = None
+        await coordinator._async_update_data()
+
+        assert coordinator.anomalies_available is True
+
+    async def test_refusal_still_fails_the_refresh(self, sleep):
+        """A refused request is not an outage: it stays visible."""
+        coordinator = make_coordinator()
+        coordinator.api.get_anomalies.side_effect = ValidationError(
+            "HTTP 400", status_code=400
+        )
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+    def test_deadline_leaves_room_for_the_state(self):
+        """The anomaly read can never use up the first attempt on its own."""
+        assert READ_ATTEMPT_TIMEOUTS[0] > ANOMALIES_READ_TIMEOUT
 
 
 class TestDeviceInfo:
