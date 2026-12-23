@@ -613,6 +613,29 @@ class TestWebhookActions:
             await panel.action_register_webhook()
         assert raised.value.translation_key == reason
 
+    @pytest.mark.parametrize(
+        "kept", ["WEBHOOKID", None], ids=["receiver-kept", "receiver-dropped"]
+    )
+    async def test_register_failure_follows_the_receiver(self, kept):
+        """The entry routes to the receiver still listening, and to no other."""
+        panel = make_webhook_panel()
+        entry = panel.hass.config_entries.async_get_entry.return_value
+        entry.runtime_data.webhook_id = "STALEID"
+        with (
+            patch.object(
+                panel_module,
+                "register_webhook",
+                AsyncMock(
+                    side_effect=panel_module.WebhookUnavailable(
+                        "webhook_registration_failed", webhook_id=kept
+                    )
+                ),
+            ),
+            pytest.raises(HomeAssistantError),
+        ):
+            await panel.action_register_webhook()
+        assert entry.runtime_data.webhook_id == kept
+
     async def test_unregister_failure_raises(self):
         """An unregistration Diagral refuses raises a translated error."""
         panel = make_webhook_panel()

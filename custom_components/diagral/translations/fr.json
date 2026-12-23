@@ -284,7 +284,7 @@
                 "step": {
                     "confirm": {
                         "title": "Réessayer l'enregistrement du webhook Diagral",
-                        "description": "Home Assistant n'a pas pu enregistrer son webhook auprès du cloud Diagral pour **{entry_title}** : il ne reçoit donc pas les événements Diagral. Les alertes d'intrusion n'arrivent que par ce biais : le panneau d'alarme ne peut pas passer à *déclenchée* tant que cela dure. Le polling continue de mettre à jour l'état d'armement toutes les 5 minutes.\n\nCela vient généralement d'une panne passagère du cloud Diagral ou de Home Assistant Cloud. Confirmez ci-dessous pour réessayer ; recharger l'intégration a le même effet."
+                        "description": "Home Assistant n'a pas pu enregistrer son webhook auprès du cloud Diagral pour **{entry_title}** : les événements Diagral risquent donc de ne pas arriver. Les alertes d'intrusion n'arrivent que par ce biais : le panneau d'alarme risque de ne pas passer à *déclenchée* tant que cela dure. Le polling continue de mettre à jour l'état d'armement toutes les 5 minutes.\n\nCela vient généralement d'une panne passagère du cloud Diagral ou de Home Assistant Cloud. Confirmez ci-dessous pour réessayer ; recharger l'intégration a le même effet."
                     }
                 },
                 "abort": {

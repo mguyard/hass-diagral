@@ -39,12 +39,15 @@ class DiagralSensorEntityDescription(SensorEntityDescription):
     """Sensor entity description for Diagral."""
 
     exists_fn: Callable[..., bool] = lambda _: True
+    available_fn: Callable[[DiagralDataUpdateCoordinator], bool] = lambda _: True
 
 
 SENSORS: tuple[DiagralSensorEntityDescription, ...] = (
     DiagralSensorEntityDescription(
         key="anomalies",
         translation_key="alarm_anomalies",
+        # Unknown anomalies must never read as none
+        available_fn=lambda coordinator: coordinator.anomalies_available,
         icon="mdi:alert-box",
         native_unit_of_measurement="anomalies",
     ),
@@ -158,6 +161,13 @@ class DiagralSensor(DiagralEntity, SensorEntity):
             "alarm_config", {}
         )
         self._attr_unique_id = f"{self._entry_id}_{DOMAIN}_{self._alarm_config.alarm.central.serial}_{description.key}"
+
+    @property
+    def available(self) -> bool:
+        """Return whether the data this sensor shows was read."""
+        return super().available and self.entity_description.available_fn(
+            self.coordinator
+        )
 
     @property
     def icon(self) -> str | None:

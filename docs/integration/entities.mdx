@@ -100,6 +100,8 @@ fault_count: 5 # [!code highlight]
 
 The sensor state counts the devices with an anomaly. The `fault_count` attribute counts every fault across all devices, so one device with two faults contributes `1` to the state and `2` to `fault_count`. With no anomaly, `fault_count` is `0`.
 
+When Diagral does not answer the anomaly request, the sensor becomes unavailable rather than showing `0`, so a fault is never hidden. The alarm panel and the other entities keep their state, and the next update reads the anomalies again.
+
 All anomalies are under the `anomalies` key. The first level (`sensors` and `central` in this example) is the type of element with anomalies: `sensors`, `badges`, `sirens`, `cameras`, `commands`, `transceivers`, `transmitters` or `central`.
 
 Each anomaly can have several attributes:

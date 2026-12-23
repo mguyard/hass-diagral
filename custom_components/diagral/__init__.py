@@ -57,7 +57,7 @@ from .const import (
     WEBHOOK_STATUS_OF_ISSUE,
     WEBHOOK_UNREGISTERED,
 )
-from .coordinator import DiagralDataUpdateCoordinator
+from .coordinator import DiagralDataUpdateCoordinator, is_transient_error
 from .models import DiagralConfigData, DiagralData
 from .webhook import handle_webhook
 
@@ -108,9 +108,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: DiagralConfigEntry) -> b
                 hass, entry, api, coordinator, "setup_entry"
             )
         except WebhookUnavailable as err:
-            # Polling still works; the repair says why events cannot arrive
+            # Polling still works; the repair says why events may not arrive
             report_webhook_unavailable(hass, entry, err)
-            webhook_id = None
+            webhook_id = err.webhook_id
 
         entry.runtime_data = DiagralData(
             config=config, coordinator=coordinator, api=api, webhook_id=webhook_id
@@ -187,6 +187,16 @@ def _owns_subscription(
     return (current.scheme, current.hostname) == (new.scheme, new.hostname)
 
 
+def _registered_here(entry: DiagralConfigEntry, webhook_url: str) -> bool:
+    """Tell whether this entry last registered this very URL with Diagral."""
+    stored = entry.data.get(CONF_WEBHOOK_URL_HASH)
+    return (
+        entry.data.get(CONF_WEBHOOK_ID) is not None
+        and stored is not None
+        and stored == _url_hash(webhook_url)
+    )
+
+
 def _remember_subscription(
     hass: HomeAssistant,
     entry: DiagralConfigEntry,
@@ -231,11 +241,18 @@ def _delete_orphan_issues(hass: HomeAssistant) -> None:
 class WebhookUnavailable(Exception):
     """The webhook could not be registered, so no Diagral event can arrive."""
 
-    def __init__(self, reason: str, refusal: str | None = None) -> None:
-        """Keep the repair issue key, and why Diagral refused the URL if it said."""
+    def __init__(
+        self,
+        reason: str,
+        refusal: str | None = None,
+        *,
+        webhook_id: str | None = None,
+    ) -> None:
+        """Keep the issue key, Diagral's reason, and a receiver still listening."""
         super().__init__(reason)
         self.reason = reason
         self.refusal = refusal
+        self.webhook_id = webhook_id
 
 
 def webhook_refusal(err: DiagralAPIError) -> str | None:
@@ -437,7 +454,10 @@ async def register_webhook(
             hass, entry, api, webhook_url, take_over=take_over
         )
     except DiagralAPIError as err:
-        webhook_async_unregister(hass, webhook_id)
+        # Diagral may still send to the URL this entry registered before
+        kept = is_transient_error(err) and _registered_here(entry, webhook_url)
+        if not kept:
+            webhook_async_unregister(hass, webhook_id)
         _LOGGER.error(
             "Failed to register the Diagral webhook for %s on %s : %s",
             entry.title,
@@ -445,7 +465,9 @@ async def register_webhook(
             err,
         )
         raise WebhookUnavailable(
-            ISSUE_WEBHOOK_REGISTRATION_FAILED, webhook_refusal(err)
+            ISSUE_WEBHOOK_REGISTRATION_FAILED,
+            webhook_refusal(err),
+            webhook_id=webhook_id if kept else None,
         ) from err
     if not subscribed:
         webhook_async_unregister(hass, webhook_id)
@@ -481,8 +503,8 @@ async def _async_connect_webhook(
 async def async_check_webhook(hass: HomeAssistant, entry: DiagralConfigEntry) -> None:
     """Notice a subscription taken over or deleted since the last check.
 
-    A working webhook is only read: register_webhook drops the local handler
-    when Diagral fails, which a passing outage must never do. Any other state
+    A working webhook is only read: rewriting it during an outage would put
+    its delivery at risk for nothing. Any other state
     is retried, so the webhook recovers by itself.
     """
     runtime = entry.runtime_data
@@ -514,7 +536,8 @@ async def async_check_webhook(hass: HomeAssistant, entry: DiagralConfigEntry) ->
         runtime.webhook_id = await _async_connect_webhook(
             hass, entry, runtime.api, coordinator, "hourly_check"
         )
-    except WebhookUnavailable:
+    except WebhookUnavailable as err:
+        runtime.webhook_id = err.webhook_id
         _LOGGER.debug("Webhook still unavailable for %s", entry.title)
 
 

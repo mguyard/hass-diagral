@@ -373,6 +373,7 @@ class DiagralAlarmControlPanel(DiagralEntity, AlarmControlPanelEntity):
                 self.hass, entry, entry.runtime_data.api, "HA Action", take_over=True
             )
         except WebhookUnavailable as err:
+            entry.runtime_data.webhook_id = err.webhook_id
             entry.runtime_data.coordinator.async_set_webhook_status(
                 WEBHOOK_STATUS_OF_ISSUE[err.reason], err.refusal
             )

@@ -32,6 +32,7 @@ import homeassistant.util.dt as dt_util
 
 from .auth_failures import clear_auth_failures, read_clock_offset, record_auth_failure
 from .const import (
+    ANOMALIES_READ_TIMEOUT,
     BRAND,
     CONF_API_KEY,
     CONF_SERIAL_ID,
@@ -117,6 +118,7 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
         self.last_webhook: datetime | None = None
         self.cloud_reachable: bool | None = None
         self.central_connected: bool | None = None
+        self.anomalies_available = True
 
     @callback
     def async_set_webhook_status(self, status: str, refusal: str | None = None) -> None:
@@ -278,7 +280,7 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
         alarm_config: AlarmConfiguration = await self.api.get_configuration()
         devices_infos: DeviceInfos = await self.api.get_devices_info()
         system_status: SystemStatus = await self.api.get_system_status()
-        anomalies: Anomalies = await self.api.get_anomalies()
+        anomalies = await self._async_read_anomalies()
         if not (alarm_config and system_status):
             return None
         return {
@@ -288,6 +290,20 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
             "system_status": system_status,
             "anomalies": anomalies,
         }
+
+    async def _async_read_anomalies(self) -> Anomalies | None:
+        """Read the anomalies, or None when Diagral fails to give them."""
+        try:
+            async with asyncio.timeout(ANOMALIES_READ_TIMEOUT):
+                anomalies = await self.api.get_anomalies()
+        except (DiagralAPIError, TimeoutError) as err:
+            if not is_transient_error(err):
+                raise
+            _LOGGER.debug("Diagral anomalies unreadable (%s)", type(err).__name__)
+            self.anomalies_available = False
+            return None
+        self.anomalies_available = True
+        return anomalies
 
     def get_alarm_central_device(self) -> DeviceInfo:
         """Return the device info for the alarm."""

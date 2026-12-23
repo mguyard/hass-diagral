@@ -43,7 +43,13 @@ from custom_components.diagral.const import (
     WEBHOOK_REGISTRATION_FAILED,
     WEBHOOK_UNREGISTERED,
 )
-from pydiagral.exceptions import ConfigurationError, DiagralAPIError, ValidationError
+from pydiagral.exceptions import (
+    AuthenticationError,
+    ConfigurationError,
+    DiagralAPIError,
+    ServerError,
+    ValidationError,
+)
 import pytest
 
 from homeassistant.config_entries import ConfigEntryDisabler
@@ -553,6 +559,61 @@ class TestWebhookLifecycle:
         # The handler registered first is removed once Diagral fails
         assert [c[0] for c in local.mock_calls][-2:] == ["register", "unregister"]
 
+    @pytest.mark.parametrize(
+        "failing",
+        ["get_webhook", "register_webhook"],
+        ids=["read-subscription", "create-subscription"],
+    )
+    async def test_owned_receiver_survives_an_outage(self, cloud, issues, failing):
+        """Diagral may still send to the URL this entry registered: keep it."""
+        entry = make_entry(OWN_NEW_URL)
+        entry.data[CONF_WEBHOOK_ID] = WEBHOOK_ID
+        api = make_api(None)
+        setattr(
+            api,
+            failing,
+            AsyncMock(side_effect=ServerError("HTTP 503", status_code=503)),
+        )
+        local = MagicMock()
+
+        with pytest.raises(WebhookUnavailable) as raised:
+            await run_register(entry, api, local=local)
+
+        assert raised.value.reason == ISSUE_WEBHOOK_REGISTRATION_FAILED
+        assert raised.value.webhook_id == WEBHOOK_ID
+        assert [c[0] for c in local.mock_calls][-1] == "register"
+
+    @pytest.mark.parametrize(
+        ("stored_id", "stored_url", "error"),
+        [
+            (None, OWN_NEW_URL, ServerError("HTTP 503", status_code=503)),
+            (WEBHOOK_ID, OWN_OLD_URL, ServerError("HTTP 503", status_code=503)),
+            (WEBHOOK_ID, None, ServerError("HTTP 503", status_code=503)),
+            (
+                WEBHOOK_ID,
+                OWN_NEW_URL,
+                AuthenticationError("HTTP 401", status_code=401),
+            ),
+        ],
+        ids=["new-id", "url-changed", "never-registered", "refused"],
+    )
+    async def test_unproven_receiver_is_dropped(
+        self, cloud, issues, stored_id, stored_url, error
+    ):
+        """Without proof Diagral sends here, or on a refusal, stop listening."""
+        entry = make_entry(stored_url)
+        if stored_id:
+            entry.data[CONF_WEBHOOK_ID] = stored_id
+        api = make_api(None)
+        api.get_webhook = AsyncMock(side_effect=error)
+        local = MagicMock()
+
+        with pytest.raises(WebhookUnavailable) as raised:
+            await run_register(entry, api, local=local)
+
+        assert raised.value.webhook_id is None
+        assert [c[0] for c in local.mock_calls][-2:] == ["register", "unregister"]
+
     async def test_diagral_reason_for_refusing_the_url_is_kept(self, cloud, issues):
         """Diagral checked the URL: its reason travels with the failure."""
         api = make_api(None)
@@ -683,6 +744,33 @@ class TestSetupReportsWebhookFailure:
         assert entry.runtime_data.webhook_id is None
         coord.return_value.async_set_webhook_status.assert_called_with(
             reason.removeprefix("webhook_"), None
+        )
+
+    async def test_kept_receiver_stays_routable(self, issues):
+        """Events reaching a kept receiver find their entry, and unload removes it."""
+        hass = MagicMock()
+        hass.config_entries.async_forward_entry_setups = AsyncMock()
+        entry = make_entry()
+        kept = WebhookUnavailable(
+            ISSUE_WEBHOOK_REGISTRATION_FAILED, webhook_id=WEBHOOK_ID
+        )
+        with (
+            patch("custom_components.diagral.DiagralConfigData"),
+            patch("custom_components.diagral.asdict", return_value=MagicMock()),
+            patch("custom_components.diagral.DiagralAPI"),
+            patch("custom_components.diagral.DiagralDataUpdateCoordinator") as coord,
+            patch("custom_components.diagral.async_get_clientsession"),
+            patch(
+                "custom_components.diagral.register_webhook",
+                AsyncMock(side_effect=kept),
+            ),
+        ):
+            coord.return_value.async_config_entry_first_refresh = AsyncMock()
+            assert await async_setup_entry(hass, entry) is True
+
+        assert entry.runtime_data.webhook_id == WEBHOOK_ID
+        assert issues.async_create_issue.call_args.args[2] == (
+            f"{ISSUE_WEBHOOK_REGISTRATION_FAILED}_entry1"
         )
 
     async def test_refusal_is_kept_for_the_diagnostics(self, issues):
@@ -821,6 +909,22 @@ class TestHourlyCheck:
         entry.runtime_data.coordinator.async_set_webhook_status.assert_called_with(
             WEBHOOK_NO_URL, None
         )
+
+    @pytest.mark.parametrize(
+        "kept", [WEBHOOK_ID, None], ids=["receiver-kept", "receiver-dropped"]
+    )
+    async def test_retry_failing_again_follows_the_receiver(self, cloud, issues, kept):
+        """The entry routes to the receiver still listening, and to no other."""
+        entry = make_checked_entry(WEBHOOK_REGISTRATION_FAILED, None)
+        entry.runtime_data.webhook_id = "STALEID"
+        register = AsyncMock(
+            side_effect=WebhookUnavailable(
+                ISSUE_WEBHOOK_REGISTRATION_FAILED, webhook_id=kept
+            )
+        )
+        await run_check(entry, register)
+
+        assert entry.runtime_data.webhook_id == kept
 
     async def test_unregistered_by_the_user_stays_so(self, cloud, issues):
         """A webhook the user unregistered on purpose is not brought back."""

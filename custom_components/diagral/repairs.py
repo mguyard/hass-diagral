@@ -96,7 +96,8 @@ class TakeOverWebhookFlow(ConfirmRepairFlow):
                 "Repair",
                 take_over=self.take_over,
             )
-        except WebhookUnavailable:
+        except WebhookUnavailable as err:
+            entry.runtime_data.webhook_id = err.webhook_id
             return self.async_abort(reason=self.failed_reason)
         if webhook_id is None:
             return self.async_abort(reason=self.failed_reason)
