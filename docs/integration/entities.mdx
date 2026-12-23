@@ -18,6 +18,7 @@ The Diagral integration operates in Hub Mode, meaning that all configurations wi
 | Active Groups             | Sensor displaying the number of active groups in state and details per group in attributes |
 | Webhook                   | Diagnostic sensor showing whether Diagral events can reach Home Assistant                  |
 | Last webhook              | Diagnostic sensor with the time of the last Diagral event received (disabled by default)   |
+| Last update               | Diagnostic sensor with the time of the last valid data read from the Diagral cloud (disabled by default) |
 | Diagral cloud             | Diagnostic binary sensor, connected while the Diagral cloud answers the polling            |
 | Diagral cloud reachable   | Diagnostic binary sensor, connected while the Diagral cloud answers a ping, which needs no credentials: disconnected means a Diagral outage, while `Diagral cloud` alone disconnected points at the API key or PIN |
 | Central connection        | Diagnostic binary sensor, connected while Diagral reports your alarm central connected to its cloud: disconnected while the cloud answers means the central lost its power or its Internet connection |
@@ -170,6 +171,10 @@ Use it in an automation to be warned when the state is not `connected`.
 ## Last webhook - Details
 
 The time of the last Diagral event received, whatever its type. Disabled by default: enable it in the entity settings. A Diagral system that is rarely armed or disarmed sends few events, so a long silence is not an error by itself.
+
+## Last update - Details
+
+The time Home Assistant last read valid data from the Diagral cloud, at a scheduled refresh or after a webhook. It advances at each valid read, even when the alarm state did not change, so it tells a state just read apart from one kept from an earlier read. When a refresh fails, or Diagral answers with unusable data, it keeps the time of the previous valid read and stays available. Disabled by default: enable it in the entity settings.
 
 ## Diagral cloud - Details
 
