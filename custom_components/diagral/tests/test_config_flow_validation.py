@@ -4,12 +4,15 @@ Tests is_valid_email(), is_valid_pin(), and is_valid_alarmpanel_code()
 which have no side effects and require only Home Assistant to be importable.
 """
 
+import inspect
 import json
 import logging
 import pathlib
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from custom_components.diagral.api_keys import ClockOffsetError
 from custom_components.diagral.config_flow import (
     CannotConnect,
     DiagralConfigFlow,
@@ -25,7 +28,9 @@ from custom_components.diagral.config_flow import (
 from custom_components.diagral.const import (
     CONF_ALARMPANEL_ACTIONTYPE_CODE,
     CONF_ALARMPANEL_CODE,
+    CONF_API_KEY,
     CONF_PIN_CODE,
+    CONF_SECRET_KEY,
     CONF_SERIAL_ID,
     DIAGRAL_VENDOR,
     INTERACTIVE_REQUEST_TIMEOUT,
@@ -41,10 +46,13 @@ from pydiagral.exceptions import (
     PinCodeError,
     ServerError,
 )
+from pydiagral.models import ApiKeyWithSecret, TryConnectResult
 import pytest
 
+from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.data_entry_flow import AbortFlow
+from homeassistant.helpers.typing import UNDEFINED
 
 TRANSLATIONS = pathlib.Path(__file__).parent.parent / "translations"
 
@@ -405,7 +413,7 @@ class TestConfigFlowLogs:
             "custom_components.diagral.config_flow.validate_account",
             AsyncMock(side_effect=CannotConnect),
         ):
-            await flow.async_step_reconfigure(
+            await flow.async_step_reconfigure_credentials(
                 {
                     CONF_USERNAME: "user@example.com",
                     CONF_PASSWORD: "SECRETPASSWORD",
@@ -488,7 +496,7 @@ def make_step(step: str) -> tuple[DiagralConfigFlow, dict]:
         return flow, {"alarmpanel_options": {CONF_ALARMPANEL_ACTIONTYPE_CODE: "never"}}
     if step in ("central", "serial"):
         return flow, {CONF_SERIAL_ID: ACCOUNT.serial_id, CONF_PIN_CODE: "4321"}
-    if step == "reconfigure":
+    if step == "reconfigure_credentials":
         flow.context = {"entry_id": "entry"}
         flow.hass.config_entries.async_get_entry.return_value.data = {
             "serial_id": ACCOUNT.serial_id,
@@ -502,7 +510,9 @@ def make_step(step: str) -> tuple[DiagralConfigFlow, dict]:
 class TestFlowErrorMessages:
     """Each step shows a translated error, never the exception text."""
 
-    @pytest.mark.parametrize("step", ["central", "serial", "options", "reconfigure"])
+    @pytest.mark.parametrize(
+        "step", ["central", "serial", "options", "reconfigure_credentials"]
+    )
     @pytest.mark.parametrize(
         ("raised", "key"),
         [
@@ -826,11 +836,11 @@ class TestPinRefused:
 
     async def test_reconfigure_flags_the_pin_field(self):
         """Reconfiguring with a refused PIN flags that field, not the account."""
-        flow, user_input = make_step("reconfigure")
+        flow, user_input = make_step("reconfigure_credentials")
         with patch(
             "custom_components.diagral.config_flow.validate_account", self.refuse_pin
         ):
-            result = await flow.async_step_reconfigure(user_input)
+            result = await flow.async_step_reconfigure_credentials(user_input)
 
         assert result["errors"] == {CONF_PIN_CODE: "pin_refused"}
 
@@ -850,8 +860,8 @@ class TestReconfigureSecrets:
 
     async def test_form_does_not_prefill_secrets(self):
         """Password and PIN are blank, only the username is pre-filled."""
-        flow, _ = make_step("reconfigure")
-        result = await flow.async_step_reconfigure()
+        flow, _ = make_step("reconfigure_credentials")
+        result = await flow.async_step_reconfigure_credentials()
 
         defaults = {
             str(key): key.default()
@@ -862,12 +872,621 @@ class TestReconfigureSecrets:
 
     async def test_blank_secrets_keep_stored_values(self):
         """Leaving password and PIN empty keeps them, so only the email changes."""
-        flow, _ = make_step("reconfigure")
+        flow, _ = make_step("reconfigure_credentials")
         validate = AsyncMock(return_value=None)
         with patch("custom_components.diagral.config_flow.validate_account", validate):
-            await flow.async_step_reconfigure({CONF_USERNAME: "new@example.com"})
+            await flow.async_step_reconfigure_credentials(
+                {CONF_USERNAME: "new@example.com"}
+            )
 
         account = validate.call_args.kwargs["account_info"]
         assert account.username == "new@example.com"
         assert account.password == ACCOUNT.password
         assert account.pin_code == ACCOUNT.pin_code
+
+
+class TestReauthMissingApiKey:
+    """The native reauth flow renews only a confirmed missing API key."""
+
+    @staticmethod
+    def make_flow() -> tuple[DiagralConfigFlow, MagicMock, MagicMock, MagicMock]:
+        """Bind a reauth flow to one existing entry and an offline Diagral client."""
+        entry = MagicMock()
+        entry.entry_id = "entry"
+        entry.unique_id = ACCOUNT.serial_id
+        entry.title = f"fake home ({ACCOUNT.serial_id})"
+        entry.update_listeners = []
+        entry.data = {
+            CONF_SERIAL_ID: ACCOUNT.serial_id,
+            CONF_USERNAME: ACCOUNT.username,
+            CONF_PASSWORD: ACCOUNT.password,
+            CONF_PIN_CODE: ACCOUNT.pin_code,
+            CONF_API_KEY: "OLDAPIKEY",
+            CONF_SECRET_KEY: "OLDSECRETKEY",
+            "webhook_id": "EXISTINGWEBHOOK",
+        }
+        entry.options = {
+            "alarmpanel_options": {CONF_ALARMPANEL_ACTIONTYPE_CODE: "never"}
+        }
+        flow = DiagralConfigFlow()
+        flow.hass = MagicMock()
+        flow.hass.config_entries.async_get_known_entry.return_value = entry
+        flow.context = {"source": SOURCE_REAUTH, "entry_id": entry.entry_id}
+
+        api = MagicMock()
+        api.get_systems = AsyncMock(
+            return_value=[SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=[])]
+        )
+        api.try_connection = AsyncMock(
+            return_value=TryConnectResult(
+                result=True,
+                keys=ApiKeyWithSecret(api_key="NEWAPIKEY", secret_key="NEWSECRETKEY"),
+            )
+        )
+        api_cls = MagicMock()
+        api_cls.return_value.__aenter__ = AsyncMock(return_value=api)
+        api_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+        return flow, entry, api_cls, api
+
+    @staticmethod
+    def add_signed_client(api_cls: MagicMock) -> MagicMock:
+        """Answer the second SDK connection with the entry's stored keys."""
+        signed_api = MagicMock()
+        signed_api.get_configuration = AsyncMock(return_value=MagicMock(groups=[]))
+        signed_api.get_system_status = AsyncMock(return_value=MagicMock())
+        signed_context = MagicMock()
+        signed_context.__aenter__ = AsyncMock(return_value=signed_api)
+        signed_context.__aexit__ = AsyncMock(return_value=None)
+        api_cls.side_effect = [api_cls.return_value, signed_context]
+        return signed_api
+
+    async def test_reauth_asks_for_confirmation_before_creating_a_key(self):
+        """Opening the repair neither uses stored secrets in the form nor creates a key."""
+        flow, entry, api_cls, _ = self.make_flow()
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth(entry.data)
+
+        assert result["type"] == "form"
+        assert result["step_id"] == "reauth_confirm"
+        assert form_fields(result) == {CONF_PASSWORD, CONF_PIN_CODE}
+        assert all(
+            secret not in str(result)
+            for secret in ("secret", "1234", "OLDAPIKEY", "OLDSECRETKEY")
+        )
+        api_cls.assert_not_called()
+
+    async def test_confirmed_absence_replaces_keys_on_the_same_entry(self):
+        """Renewal changes only the two keys and reloads the existing entry."""
+        flow, entry, api_cls, api = self.make_flow()
+        original_data = dict(entry.data)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["type"] == "abort"
+        assert result["reason"] == "reauth_successful"
+        api.get_systems.assert_awaited_once_with()
+        api.try_connection.assert_awaited_once_with(ephemeral=False)
+        updated = flow.hass.config_entries.async_update_entry.call_args.kwargs
+        assert updated["entry"] is entry
+        assert updated["data"] == {
+            **original_data,
+            CONF_API_KEY: "NEWAPIKEY",
+            CONF_SECRET_KEY: "NEWSECRETKEY",
+        }
+        assert updated["unique_id"] is UNDEFINED
+        assert updated["options"] is UNDEFINED
+        assert entry.data == original_data
+        flow.hass.config_entries.async_schedule_reload.assert_called_once_with(
+            entry.entry_id
+        )
+        assert api_cls.call_args.kwargs["serial_id"] == ACCOUNT.serial_id
+        assert "apikey" not in api_cls.call_args.kwargs
+        assert "secret_key" not in api_cls.call_args.kwargs
+
+    async def test_recovered_key_clears_stale_reauth_without_creating_one(self):
+        """A listed key that still supports signed reads can be reloaded as is."""
+        flow, entry, api_cls, api = self.make_flow()
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=["OLDAPIKEY"])
+        ]
+        signed_api = self.add_signed_client(api_cls)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["reason"] == "reauth_successful"
+        api.get_systems.assert_awaited_once_with()
+        signed_api.get_configuration.assert_awaited_once_with()
+        signed_api.get_system_status.assert_awaited_once_with()
+        api.try_connection.assert_not_awaited()
+        updated = flow.hass.config_entries.async_update_entry.call_args.kwargs
+        assert updated["entry"] is entry
+        assert updated["data"] is UNDEFINED
+        flow.hass.config_entries.async_schedule_reload.assert_called_once_with(
+            entry.entry_id
+        )
+        assert api_cls.call_args_list[1].kwargs["apikey"] == "OLDAPIKEY"
+        assert api_cls.call_args_list[1].kwargs["secret_key"] == "OLDSECRETKEY"
+        assert api_cls.call_args_list[1].kwargs["pincode"] == ACCOUNT.pin_code
+
+    async def test_listed_but_unusable_key_does_not_create_another(self):
+        """A listed key with failing signed reads needs diagnosis, not replacement."""
+        flow, _, api_cls, api = self.make_flow()
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=["OLDAPIKEY"])
+        ]
+        signed_api = self.add_signed_client(api_cls)
+        signed_api.get_system_status.side_effect = AuthenticationError(
+            "HTTP 401", status_code=401
+        )
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": "key_still_listed"}
+        signed_api.get_configuration.assert_awaited_once_with()
+        signed_api.get_system_status.assert_awaited_once_with()
+        api.try_connection.assert_not_awaited()
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+
+    async def test_missing_central_does_not_create_a_key(self):
+        """A different central on the account cannot receive this entry's renewal."""
+        flow, _, api_cls, api = self.make_flow()
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id="OTHERCENTRAL99", api_keys=[])
+        ]
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": "central_not_found"}
+        api.try_connection.assert_not_awaited()
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+
+    async def test_missing_key_list_does_not_create_a_key(self):
+        """An incomplete account response cannot justify replacing credentials."""
+        flow, _, api_cls, api = self.make_flow()
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=None)
+        ]
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": "cannot_connect"}
+        api.try_connection.assert_not_awaited()
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+
+    async def test_replacement_without_keys_keeps_stored_credentials(self):
+        """A failed SDK renewal cannot erase the entry's usable credentials."""
+        flow, entry, api_cls, api = self.make_flow()
+        original_data = dict(entry.data)
+        api.try_connection.return_value = TryConnectResult(result=False, keys=None)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": "cannot_connect"}
+        api.try_connection.assert_awaited_once_with(ephemeral=False)
+        assert entry.data == original_data
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("error", "form_error"),
+        [
+            (PinCodeError("PIN refused"), {CONF_PIN_CODE: "reauth_pin_refused"}),
+            (
+                AuthenticationError("Account refused"),
+                {CONF_PASSWORD: "reauth_invalid_auth"},
+            ),
+            (ClientError("Cloud unavailable"), {"base": "cannot_connect"}),
+        ],
+        ids=["pin-refused", "account-refused", "cloud-unavailable"],
+    )
+    async def test_renewal_failure_keeps_stored_credentials(self, error, form_error):
+        """Credential and cloud failures leave the existing entry untouched."""
+        flow, entry, api_cls, api = self.make_flow()
+        original_data = dict(entry.data)
+        api.try_connection.side_effect = error
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == form_error
+        api.try_connection.assert_awaited_once_with(ephemeral=False)
+        assert entry.data == original_data
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+
+
+class TestReauthCredentials:
+    """Reauthentication also takes a new password or PIN."""
+
+    async def test_new_password_and_pin_are_used_and_saved(self):
+        """Typed values replace the stored ones, with the renewed key."""
+        flow, entry, api_cls, _ = TestReauthMissingApiKey.make_flow()
+        original_data = dict(entry.data)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm(
+                {CONF_PASSWORD: "NEWPASSWORD", CONF_PIN_CODE: "8642"}
+            )
+
+        assert result["reason"] == "reauth_successful"
+        assert api_cls.call_args.kwargs["password"] == "NEWPASSWORD"
+        assert api_cls.call_args.kwargs["pincode"] == "8642"
+        updated = flow.hass.config_entries.async_update_entry.call_args.kwargs
+        assert updated["data"] == {
+            **original_data,
+            CONF_PASSWORD: "NEWPASSWORD",
+            CONF_PIN_CODE: "8642",
+            CONF_API_KEY: "NEWAPIKEY",
+            CONF_SECRET_KEY: "NEWSECRETKEY",
+        }
+
+    async def test_new_password_is_saved_when_the_key_still_works(self):
+        """No key is created, but the corrected password is kept."""
+        flow, entry, api_cls, api = TestReauthMissingApiKey.make_flow()
+        original_data = dict(entry.data)
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=["OLDAPIKEY"])
+        ]
+        TestReauthMissingApiKey.add_signed_client(api_cls)
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm(
+                {CONF_PASSWORD: "NEWPASSWORD"}
+            )
+
+        assert result["reason"] == "reauth_successful"
+        api.try_connection.assert_not_awaited()
+        updated = flow.hass.config_entries.async_update_entry.call_args.kwargs
+        assert updated["data"] == {**original_data, CONF_PASSWORD: "NEWPASSWORD"}
+
+    async def test_malformed_pin_is_refused_before_any_call(self):
+        """A PIN that is not only digits never reaches Diagral."""
+        flow, _, api_cls, _ = TestReauthMissingApiKey.make_flow()
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({CONF_PIN_CODE: "12a4"})
+
+        assert result["errors"] == {CONF_PIN_CODE: "invalid_pin"}
+        api_cls.assert_not_called()
+
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_fields_are_translated(self, language):
+        """Both fields are named and say that empty keeps the stored value."""
+        step = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )["config"]["step"]["reauth_confirm"]
+        assert set(step["data"]) == {CONF_PASSWORD, CONF_PIN_CODE}
+        assert set(step["data_description"]) == {CONF_PASSWORD, CONF_PIN_CODE}
+
+    async def test_secrets_are_never_sent_back_to_the_form(self):
+        """After an error, the typed password and PIN are not shown again."""
+        flow, _, api_cls, api = TestReauthMissingApiKey.make_flow()
+        api.get_systems.side_effect = AuthenticationError("Account refused")
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm(
+                {CONF_PASSWORD: "TYPEDPASSWORD", CONF_PIN_CODE: "8642"}
+            )
+
+        assert result["errors"] == {CONF_PASSWORD: "reauth_invalid_auth"}
+        assert "TYPEDPASSWORD" not in str(result)
+        assert "8642" not in str(result)
+
+
+def _flow_strings(pattern: str) -> set[str]:
+    """Return the strings the config flow passes as abort reasons or errors."""
+    source = inspect.getsource(DiagralConfigFlow)
+    return set(re.findall(pattern, source))
+
+
+class TestFlowStringsAreTranslated:
+    """Every abort reason and error the config flow can show has a translation."""
+
+    # async_update_reload_and_abort uses it by default when the flow is a reauth
+    IMPLICIT_ABORT_REASONS = frozenset({"reauth_successful"})
+
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_every_abort_reason_is_translated(self, language):
+        """An untranslated reason would show its raw key in the frontend."""
+        reasons = _flow_strings(r'reason="(\w+)"') | self.IMPLICIT_ABORT_REASONS
+        translations = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )
+        missing = reasons - set(translations["config"]["abort"])
+        assert not missing
+
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_every_error_is_translated(self, language):
+        """Every error key put in a form is translated."""
+        errors = _flow_strings(r'errors\[[^\]]+\] = "(\w+)"')
+        assert errors
+        translations = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )
+        missing = errors - set(translations["config"]["error"])
+        assert not missing
+
+
+class TestReconfigureMenu:
+    """Reconfiguring offers the credentials form or renewing the API key."""
+
+    async def test_reconfigure_opens_a_menu(self):
+        """The first reconfigure step is a menu, not the credentials form."""
+        flow, _ = make_step("reconfigure_credentials")
+
+        result = await flow.async_step_reconfigure()
+
+        assert result["type"] == "menu"
+        assert result["step_id"] == "reconfigure"
+        assert result["menu_options"] == [
+            "reconfigure_credentials",
+            "renew_api_key",
+            "manage_api_keys",
+        ]
+
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_menu_and_steps_are_translated(self, language):
+        """Every menu option and the renewal step have their texts."""
+        steps = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )["config"]["step"]
+        options = steps["reconfigure"]["menu_options"]
+        assert set(options) == {
+            "reconfigure_credentials",
+            "renew_api_key",
+            "manage_api_keys",
+        }
+        assert set(steps["reconfigure"]["menu_option_descriptions"]) == set(options)
+        assert steps["reconfigure_credentials"]["data"][CONF_PIN_CODE]
+        assert steps["renew_api_key"]["description"]
+        assert steps["manage_api_keys"]["data"]["api_keys"]
+        assert steps["manage_api_keys"]["data"]["all_others"]
+        assert steps["manage_api_keys_confirm"]["description"]
+
+    @pytest.mark.parametrize("language", ["en", "fr"])
+    def test_deleted_key_counts_read_right_for_one_key(self, language):
+        """A number before a plural noun reads "1 API keys": counts come after."""
+        config = json.loads(
+            (TRANSLATIONS / f"{language}.json").read_text(encoding="utf-8")
+        )["config"]
+        texts = [
+            *config["step"]["manage_api_keys_confirm"].values(),
+            config["abort"]["api_keys_deleted"],
+            config["abort"]["api_keys_partially_deleted"],
+        ]
+        assert not [text for text in texts if re.search(r"\{\w+\} \w", text)]
+
+
+class TestRenewApiKeyStep:
+    """The renewal step asks for confirmation, then renews the entry's key."""
+
+    @staticmethod
+    def make_flow() -> tuple[DiagralConfigFlow, MagicMock]:
+        """Return a reconfigure flow bound to one entry."""
+        flow, _ = make_step("reconfigure_credentials")
+        entry = flow.hass.config_entries.async_get_entry.return_value
+        return flow, entry
+
+    async def test_opening_asks_for_confirmation_only(self):
+        """No field and no key is created before the user confirms."""
+        flow, _ = self.make_flow()
+        renew = AsyncMock()
+
+        with patch("custom_components.diagral.config_flow.async_renew_api_key", renew):
+            result = await flow.async_step_renew_api_key()
+
+        assert result["type"] == "form"
+        assert result["step_id"] == "renew_api_key"
+        assert form_fields(result) == set()
+        renew.assert_not_awaited()
+
+    async def test_confirming_renews_the_key_of_this_entry(self):
+        """Confirmation renews the key and ends the flow."""
+        flow, entry = self.make_flow()
+        renew = AsyncMock()
+
+        with patch("custom_components.diagral.config_flow.async_renew_api_key", renew):
+            result = await flow.async_step_renew_api_key({})
+
+        renew.assert_awaited_once_with(flow.hass, entry)
+        assert result["type"] == "abort"
+        assert result["reason"] == "api_key_renewed"
+
+    @pytest.mark.parametrize(
+        ("error", "key"),
+        [
+            (PinCodeError("refused", status_code=401), "renew_pin_refused"),
+            (AuthenticationError("refused", status_code=401), "invalid_auth"),
+            (DiagralAPIError("down"), "cannot_connect"),
+            (RuntimeError("bug"), "unknown"),
+        ],
+        ids=["pin-refused", "account-refused", "cloud-error", "unexpected"],
+    )
+    async def test_failure_stays_on_the_step_with_an_error(self, error, key):
+        """A failed renewal explains why and lets the user try again."""
+        flow, _ = self.make_flow()
+
+        with patch(
+            "custom_components.diagral.config_flow.async_renew_api_key",
+            AsyncMock(side_effect=error),
+        ):
+            result = await flow.async_step_renew_api_key({})
+
+        assert result["type"] == "form"
+        assert result["step_id"] == "renew_api_key"
+        assert result["errors"] == {"base": key}
+
+
+LISTED_KEYS = ["OTHERKEYAAAA1111", "CURRENTKEY9999", "OTHERKEYBBBB2222"]
+
+
+class TestRenewStepClock:
+    """A far clock is named on the renewal step, with its offset."""
+
+    async def test_far_clock_error_shows_the_offset(self):
+        """The error says the clock is the cause and by how much."""
+        flow, _ = TestRenewApiKeyStep.make_flow()
+
+        with patch(
+            "custom_components.diagral.config_flow.async_renew_api_key",
+            AsyncMock(side_effect=ClockOffsetError(42.0)),
+        ):
+            result = await flow.async_step_renew_api_key({})
+
+        assert result["errors"] == {"base": "clock_offset"}
+        assert result["description_placeholders"] == {"clock_offset": "+42 s"}
+
+
+class TestManageApiKeys:
+    """The user picks keys of the central to delete, never the entry's own."""
+
+    @staticmethod
+    def make_flow(
+        listed: list[str] | None = None,
+    ) -> tuple[DiagralConfigFlow, MagicMock]:
+        """Return a reconfigure flow whose entry runs with CURRENTKEY9999."""
+        flow, _ = make_step("reconfigure_credentials")
+        entry = flow.hass.config_entries.async_get_entry.return_value
+        entry.data = {**entry.data, CONF_API_KEY: "CURRENTKEY9999"}
+        flow._listing = AsyncMock(
+            return_value=list(LISTED_KEYS if listed is None else listed)
+        )
+        return flow, entry
+
+    async def open(self, flow: DiagralConfigFlow) -> dict:
+        """Open the key list step."""
+        with patch(
+            "custom_components.diagral.config_flow.async_list_api_keys", flow._listing
+        ):
+            return await flow.async_step_manage_api_keys()
+
+    @staticmethod
+    def offered(result: dict) -> dict[str, str]:
+        """Return the choices the key list offers, value to label."""
+        options = result["data_schema"].schema["api_keys"].config["options"]
+        return {option["value"]: option["label"] for option in options}
+
+    async def test_lists_the_other_keys_masked(self):
+        """Only the other keys can be ticked, shown by their last characters."""
+        flow, _ = self.make_flow()
+
+        result = await self.open(flow)
+
+        assert result["type"] == "form"
+        assert result["step_id"] == "manage_api_keys"
+        labels = list(self.offered(result).values())
+        assert labels == ["#1 · …1111", "#2 · …2222"]
+        assert result["description_placeholders"]["current_key"] == "…9999"
+        assert result["description_placeholders"]["count"] == "3"
+
+    async def test_the_browser_never_receives_a_key(self):
+        """Choice values are positions, so no key leaves Home Assistant."""
+        flow, _ = self.make_flow()
+
+        result = await self.open(flow)
+
+        for key in LISTED_KEYS:
+            assert key not in str(result)
+
+    async def test_no_other_key_ends_the_flow(self):
+        """With only the entry's key, there is nothing to clean up."""
+        flow, _ = self.make_flow(["CURRENTKEY9999"])
+
+        result = await self.open(flow)
+
+        assert result["type"] == "abort"
+        assert result["reason"] == "no_other_api_keys"
+
+    async def test_unlisted_current_key_is_flagged(self):
+        """If the entry's key is gone, the user is told to renew it first."""
+        flow, _ = self.make_flow(["OTHERKEYAAAA1111"])
+
+        result = await self.open(flow)
+
+        assert result["errors"] == {"base": "current_key_not_listed"}
+        assert list(self.offered(result).values()) == ["#1 · …1111"]
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (AuthenticationError("refused", status_code=401), "invalid_auth"),
+            (DiagralAPIError("down"), "cannot_connect"),
+        ],
+        ids=["account-refused", "cloud-error"],
+    )
+    async def test_listing_failure_ends_the_flow(self, error, reason):
+        """No list, no choice: the flow stops with the reason."""
+        flow, _ = self.make_flow()
+        flow._listing.side_effect = error
+
+        result = await self.open(flow)
+
+        assert result["type"] == "abort"
+        assert result["reason"] == reason
+
+    async def test_nothing_ticked_is_refused(self):
+        """Submitting without any key asks the user to choose."""
+        flow, _ = self.make_flow()
+        await self.open(flow)
+
+        result = await flow.async_step_manage_api_keys(
+            {"api_keys": [], "all_others": False}
+        )
+
+        assert result["errors"] == {"base": "no_api_key_selected"}
+
+    @pytest.mark.parametrize(
+        ("user_input", "expected"),
+        [
+            ({"api_keys": ["1"], "all_others": False}, ["OTHERKEYBBBB2222"]),
+            (
+                {"api_keys": [], "all_others": True},
+                ["OTHERKEYAAAA1111", "OTHERKEYBBBB2222"],
+            ),
+        ],
+        ids=["ticked", "all-others"],
+    )
+    async def test_confirmation_comes_before_any_deletion(self, user_input, expected):
+        """The choice leads to a warning; deleting waits for the confirmation."""
+        flow, entry = self.make_flow()
+        await self.open(flow)
+        delete = AsyncMock(return_value=0)
+
+        with patch(
+            "custom_components.diagral.config_flow.async_delete_api_keys", delete
+        ):
+            result = await flow.async_step_manage_api_keys(user_input)
+            assert result["step_id"] == "manage_api_keys_confirm"
+            assert result["description_placeholders"]["count"] == str(len(expected))
+            delete.assert_not_awaited()
+
+            result = await flow.async_step_manage_api_keys_confirm({})
+
+        delete.assert_awaited_once_with(flow.hass, entry, expected)
+        assert result["type"] == "abort"
+        assert result["reason"] == "api_keys_deleted"
+
+    async def test_partial_failure_is_reported(self):
+        """Keys that could not be deleted are counted in the outcome."""
+        flow, _ = self.make_flow()
+        await self.open(flow)
+        await flow.async_step_manage_api_keys({"api_keys": [], "all_others": True})
+
+        with patch(
+            "custom_components.diagral.config_flow.async_delete_api_keys",
+            AsyncMock(return_value=1),
+        ):
+            result = await flow.async_step_manage_api_keys_confirm({})
+
+        assert result["reason"] == "api_keys_partially_deleted"
+        assert result["description_placeholders"] == {"deleted": "1", "failed": "1"}

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.diagral import (
     WebhookUnavailable,
+    _delete_orphan_issues,
     async_check_webhook,
     async_migrate_entry,
     async_remove_entry,
@@ -29,6 +30,7 @@ from custom_components.diagral.const import (
     DIAGRAL_REQUEST_TIMEOUT,
     DIAGRAL_VENDOR,
     INTERACTIVE_REQUEST_TIMEOUT,
+    ISSUE_AUTH_FAILURE,
     ISSUE_WEBHOOK_NO_URL,
     ISSUE_WEBHOOK_OWNED_ELSEWHERE,
     ISSUE_WEBHOOK_REGISTRATION_FAILED,
@@ -146,6 +148,10 @@ WEBHOOK_ISSUES = {
     f"{ISSUE_WEBHOOK_REGISTRATION_FAILED}_entry1",
     f"{ISSUE_WEBHOOK_NO_URL}_entry1",
 }
+
+
+# An entry's issues: its webhook ones and the lasting-401 one
+ENTRY_ISSUES = WEBHOOK_ISSUES | {f"{ISSUE_AUTH_FAILURE}_entry1"}
 
 
 def stored_hash(hass: MagicMock) -> str | None:
@@ -723,7 +729,7 @@ class TestRepairCleanup:
         """Its webhook repairs go with it."""
         await async_remove_entry(MagicMock(), self.removed_entry(api_key=None))
 
-        assert deleted_issues(issues) == WEBHOOK_ISSUES
+        assert deleted_issues(issues) == ENTRY_ISSUES
 
     async def test_repairs_are_deleted_even_if_diagral_fails(self, issues):
         """A Diagral outage while deleting the API key does not keep them."""
@@ -735,7 +741,7 @@ class TestRepairCleanup:
         with patch("custom_components.diagral.DiagralAPI", api_cls):
             await async_remove_entry(MagicMock(), self.removed_entry("SECRETAPIKEY"))
 
-        assert deleted_issues(issues) == WEBHOOK_ISSUES
+        assert deleted_issues(issues) == ENTRY_ISSUES
 
     @staticmethod
     async def unload(disabled_by: ConfigEntryDisabler | None) -> None:
@@ -751,7 +757,7 @@ class TestRepairCleanup:
         """A disabled entry does nothing: its webhook repairs no longer apply."""
         await self.unload(ConfigEntryDisabler.USER)
 
-        assert deleted_issues(issues) == WEBHOOK_ISSUES
+        assert deleted_issues(issues) == ENTRY_ISSUES
 
     async def test_reloading_an_entry_keeps_its_repairs(self, issues):
         """A reload recreates nothing: an ignored repair stays ignored."""
@@ -776,3 +782,21 @@ class TestRepairCleanup:
             f"{ISSUE_WEBHOOK_OWNED_ELSEWHERE}_gone",
             f"{ISSUE_WEBHOOK_NO_URL}_gone",
         }
+
+
+class TestOrphanIssues:
+    """Setup sweeps the repairs of entries that no longer exist."""
+
+    def test_lasting_refusal_repair_of_a_removed_entry_is_deleted(self, issues):
+        """Like the webhook ones, the lasting-401 repair goes with its entry."""
+        hass = MagicMock()
+        hass.config_entries.async_entries.return_value = [MagicMock(entry_id="kept")]
+        issues.async_get.return_value.issues = {
+            ("diagral", f"{ISSUE_AUTH_FAILURE}_gone"): MagicMock(),
+            ("diagral", f"{ISSUE_AUTH_FAILURE}_kept"): MagicMock(),
+            ("other", f"{ISSUE_AUTH_FAILURE}_gone"): MagicMock(),
+        }
+
+        _delete_orphan_issues(hass)
+
+        assert deleted_issues(issues) == {f"{ISSUE_AUTH_FAILURE}_gone"}
