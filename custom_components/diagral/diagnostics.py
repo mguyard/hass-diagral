@@ -22,6 +22,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import DiagralConfigEntry
+from .auth_failures import read_clock_offset
 from .const import (
     CONF_SERIAL_ID,
     DIAGNOSTICS_CLOUD_TIMEOUT,
@@ -189,9 +190,22 @@ async def _query(call: Awaitable[Any]) -> tuple[Any, str | None]:
 async def _ping(api: DiagralAPI) -> dict[str, Any]:
     """Tell whether the Diagral cloud answers, whatever the credentials."""
     ping, error = await _query(api.ping())
+    # Measured by pydiagral on the ping and every answer; it explains some 401
+    offset = read_clock_offset(api)
+    clock_offset = round(offset, 1) if offset is not None else None
     if error:
-        return {"reachable": False, "status": None, "error": error}
-    return {"reachable": True, "status": ping.status, "error": None}
+        return {
+            "reachable": False,
+            "status": None,
+            "error": error,
+            "clock_offset": clock_offset,
+        }
+    return {
+        "reachable": True,
+        "status": ping.status,
+        "error": None,
+        "clock_offset": clock_offset,
+    }
 
 
 async def _api_key_count(api: DiagralAPI, serial_id: str) -> dict[str, Any]:

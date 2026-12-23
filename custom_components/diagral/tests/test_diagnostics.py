@@ -185,7 +185,12 @@ async def test_diagnostics_report_health_and_counts():
         "connected": False,
         "last_success": "2026-10-25T00:30:00+00:00",
         "last_error": "ServerError",
-        "ping": {"reachable": True, "status": "we're alive", "error": None},
+        "ping": {
+            "reachable": True,
+            "status": "we're alive",
+            "error": None,
+            "clock_offset": None,
+        },
     }
     assert result["health"]["webhook"]["status"] == "owned_elsewhere"
     assert result["health"]["webhook"]["last_received"] is None
@@ -216,6 +221,7 @@ async def test_ping_failure_says_the_cloud_does_not_answer(error):
         "reachable": False,
         "status": None,
         "error": type(error).__name__,
+        "clock_offset": None,
     }
 
 
@@ -235,6 +241,7 @@ async def test_slow_ping_does_not_hold_the_download():
         "reachable": False,
         "status": None,
         "error": "TimeoutError",
+        "clock_offset": None,
     }
 
 
@@ -472,7 +479,14 @@ async def test_unloaded_entry_gives_reduced_diagnostics(state):
         "reason": "Error communicating with API: **REDACTED** **REDACTED** "
         "**REDACTED**",
         "pydiagral": version("pydiagral"),
-        "cloud": {"ping": {"reachable": True, "status": "we're alive", "error": None}},
+        "cloud": {
+            "ping": {
+                "reachable": True,
+                "status": "we're alive",
+                "error": None,
+                "clock_offset": None,
+            }
+        },
         "repairs": ["webhook_owned_elsewhere"],
         "unexpected_data": [{"model": "Group", "field": "x", "problem": "is missing"}],
     }
@@ -493,6 +507,7 @@ async def test_unloaded_entry_when_the_cloud_does_not_answer():
         "reachable": False,
         "status": None,
         "error": "ServerError",
+        "clock_offset": None,
     }
 
 
@@ -514,3 +529,12 @@ async def test_package_version_is_read_off_the_event_loop():
 
     hass.async_add_executor_job.assert_awaited_once_with(version, "pydiagral")
     assert result["health"]["pydiagral"] == version("pydiagral")
+
+
+async def test_diagnostics_report_the_clock_offset():
+    """The offset pydiagral measured is kept, rounded; it explains some 401."""
+    entry = make_entry()
+    entry.runtime_data.api.clock_offset = 42.04
+    result = await run_diagnostics(entry=entry)
+
+    assert result["health"]["cloud"]["ping"]["clock_offset"] == 42.0

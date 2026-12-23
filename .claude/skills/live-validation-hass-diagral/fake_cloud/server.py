@@ -13,12 +13,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import UTC, datetime
+from email.utils import formatdate
 import itertools
 import json
 import logging
 import os
 import re
 import secrets
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -193,6 +195,8 @@ class FakeCloud:
         self.systems: dict[str, System] = {}
         self.tokens: set[str] = set()
         self.faults: list[dict[str, Any]] = []
+        # Seconds added to the Date header, as a central whose clock drifted
+        self.clock_skew = 0.0
 
     def system(self, serial: str) -> System:
         if serial not in self.systems:
@@ -222,6 +226,16 @@ async def log_exchanges(request: web.Request, handler) -> web.StreamResponse:
     response = await handler(request)
     payload = getattr(response, "text", None) or "-"
     _log(direction, "→ %s %s", response.status, _short(payload))
+    return response
+
+
+@web.middleware
+async def skew_clock(request: web.Request, handler) -> web.StreamResponse:
+    """Date API answers off by /_control/clock, so pydiagral measures an offset."""
+    response = await handler(request)
+    skew = request.app[CLOUD].clock_skew
+    if skew and not request.path.startswith("/_control"):
+        response.headers["Date"] = formatdate(time.time() + skew, usegmt=True)
     return response
 
 
@@ -498,6 +512,12 @@ async def control_fail(request: web.Request) -> web.Response:
     return web.json_response({"faults": faults})
 
 
+async def control_clock(request: web.Request) -> web.Response:
+    data = await request.json()
+    request.app[CLOUD].clock_skew = float(data.get("skew", 0))
+    return web.json_response({"skew": request.app[CLOUD].clock_skew})
+
+
 async def control_status(request: web.Request) -> web.Response:
     data = await request.json()
     system = _target(request, data)
@@ -626,7 +646,7 @@ async def control_delay(request: web.Request) -> web.Response:
 
 
 def build_app() -> web.Application:
-    app = web.Application(middlewares=[log_exchanges, inject_faults])
+    app = web.Application(middlewares=[log_exchanges, skew_clock, inject_faults])
     app[CLOUD] = FakeCloud()
     serial = r"{serial:[^/]+}"
     app.add_routes(
@@ -658,6 +678,7 @@ def build_app() -> web.Application:
             web.post("/_control/webhook", control_webhook),
             web.post("/_control/fail", control_fail),
             web.post("/_control/delay", control_delay),
+            web.post("/_control/clock", control_clock),
         ]
     )
     return app
