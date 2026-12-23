@@ -51,6 +51,9 @@ If the webhook cannot be registered when the integration starts, the integration
 | --- | --- | --- |
 | **Diagral or Home Assistant Cloud did not answer** | Usually a temporary outage | Open the repair and confirm to try again, or reload the integration |
 | **No address for the webhook** | Home Assistant has neither an external URL starting with `https://` nor an active Home Assistant Cloud subscription | Set one of them up as described in [Home Assistant URL](/integration/webhook#home-assistant-url), then reload the integration |
+| **Diagral refused the webhook address** | Diagral calls the address before saving it, and the call failed: the repair quotes Diagral's reason, such as `Webhook endpoint did not answer within 3 s` | The address must be HTTPS, reachable from the internet, and answer within 3 seconds without redirect. Check the external URL of Home Assistant or use Home Assistant Cloud, then open the repair and confirm to try again |
+
+Home Assistant answers Diagral's check call by itself: it appears neither in the logs as an event nor in the diagnostics.
 
 The error is also written in the Home Assistant logs.
 

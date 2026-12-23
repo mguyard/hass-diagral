@@ -48,6 +48,17 @@ async def handle_webhook(
     hass: HomeAssistant, webhook_id: str, request: Request
 ) -> None:
     """Handle incoming webhook from Diagral."""
+    try:
+        payload = await request.json()
+        invalid_json = False
+    except ValueError:
+        payload, invalid_json = None, True
+    if WebHookNotification.is_verification(payload):
+        # Diagral checks the URL before saving a subscription, which may be before
+        # the entry is set up: answer at once, with no entry needed
+        _LOGGER.debug("Answered the Diagral webhook verification call")
+        return
+
     # Only loaded entries have runtime_data; a disabled one would raise here
     entry = next(
         (
@@ -61,13 +72,11 @@ async def handle_webhook(
         _LOGGER.error("Received a webhook that matches no loaded Diagral entry")
         return
 
-    # Recorded before reading the body, so even an unreadable one is listed
+    # Recorded before the body is checked, so even an unreadable one is listed
     record = _new_record()
     entry.runtime_data.recent_webhooks.append(record)
     try:
-        try:
-            payload = await request.json()
-        except ValueError:
+        if invalid_json:
             _LOGGER.error("Received invalid JSON data from webhook")
             record.update(outcome=WEBHOOK_IGNORED, reason=WEBHOOK_INVALID_JSON)
             return

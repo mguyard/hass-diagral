@@ -15,9 +15,13 @@ from .const import (
     AUTH_FAILURE_MIN_DURATION,
     AUTH_FAILURE_THRESHOLD,
     CLOCK_OFFSET_THRESHOLD,
+    DETAIL_ACCESS_LOST,
+    DETAIL_CLOCK_REFUSED,
     DOMAIN,
     ISSUE_AUTH_FAILURE,
+    ISSUE_AUTH_FAILURE_ACCESS,
     ISSUE_AUTH_FAILURE_CLOCK,
+    ISSUE_AUTH_FAILURE_CLOCK_REFUSED,
 )
 
 if TYPE_CHECKING:
@@ -65,14 +69,31 @@ def format_clock_offset(offset: float) -> str:
     return f"{offset:+.0f} s"
 
 
+def auth_failure_cause(clock_offset: float | None, detail: str | None) -> str:
+    """Return the repair that explains a refused update.
+
+    Only a key Diagral no longer accepts is fixed by renewing it: a lost access
+    or a wrong clock would refuse the new key as well.
+    """
+    if detail == DETAIL_ACCESS_LOST:
+        return ISSUE_AUTH_FAILURE_ACCESS
+    if clock_is_off(clock_offset):
+        return ISSUE_AUTH_FAILURE_CLOCK
+    if detail == DETAIL_CLOCK_REFUSED:
+        return ISSUE_AUTH_FAILURE_CLOCK_REFUSED
+    return ISSUE_AUTH_FAILURE
+
+
 @callback
 def record_auth_failure(
-    hass: HomeAssistant, entry: ConfigEntry, clock_offset: float | None = None
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    clock_offset: float | None = None,
+    detail: str | None = None,
 ) -> None:
     """Count a refused update and raise the repair once refusals last.
 
-    A clock far from Diagral's gets its own repair: renewing the key would not
-    help, so it offers none.
+    `detail` is the reason Diagral gave, as pydiagral keeps it.
     """
     now = dt_util.utcnow()
     streaks: dict[str, AuthFailureStreak] = hass.data.setdefault(DATA_AUTH_FAILURES, {})
@@ -84,29 +105,30 @@ def record_auth_failure(
     ):
         return
 
+    cause = auth_failure_cause(clock_offset, detail)
     placeholders = {"entry_title": entry.title}
-    clock_off = clock_is_off(clock_offset)
-    if clock_off:
+    if cause == ISSUE_AUTH_FAILURE_CLOCK:
         placeholders["clock_offset"] = format_clock_offset(clock_offset)
     ir.async_create_issue(
         hass,
         DOMAIN,
         _issue_id(entry.entry_id),
-        is_fixable=not clock_off,
+        is_fixable=cause == ISSUE_AUTH_FAILURE,
         # The streak is in memory: after a restart, both start over
         is_persistent=False,
         severity=ir.IssueSeverity.ERROR,
-        translation_key=ISSUE_AUTH_FAILURE_CLOCK if clock_off else ISSUE_AUTH_FAILURE,
+        translation_key=cause,
         translation_placeholders=placeholders,
         data={"entry_id": entry.entry_id},
     )
     if not streak.reported:
         streak.reported = True
         _LOGGER.warning(
-            "Diagral refused %s %d times in a row with HTTP 401 while its API key "
-            "is still listed (host clock offset: %s); see the repair",
+            "Diagral refused %s %d times in a row with HTTP 401 (%s, host clock "
+            "offset: %s); see the repair",
             entry.title,
             streak.count,
+            cause,
             format_clock_offset(clock_offset)
             if clock_offset is not None
             else "unknown",

@@ -76,6 +76,8 @@ INPUT_GROUPS = "group_ids"
 
 ISSUE_WEBHOOK_OWNED_ELSEWHERE = "webhook_owned_elsewhere"
 ISSUE_WEBHOOK_REGISTRATION_FAILED = "webhook_registration_failed"
+# Its wording when Diagral says why it refused the URL, shown to the user
+ISSUE_WEBHOOK_REGISTRATION_REFUSED = "webhook_registration_refused"
 ISSUE_WEBHOOK_NO_URL = "webhook_no_url"
 WEBHOOK_ISSUES = (
     ISSUE_WEBHOOK_OWNED_ELSEWHERE,
@@ -98,6 +100,17 @@ AUTH_FAILURE_MIN_DURATION = timedelta(
 # offset to about 2 s; a host kept on time by NTP is off by milliseconds.
 ISSUE_AUTH_FAILURE_CLOCK = "auth_failure_clock"
 CLOCK_OFFSET_THRESHOLD = 10
+# Diagral said the request time is refused, but the offset was not measured as large
+ISSUE_AUTH_FAILURE_CLOCK_REFUSED = "auth_failure_clock_refused"
+# Diagral said the account that created the key lost access to the central
+ISSUE_AUTH_FAILURE_ACCESS = "auth_failure_access"
+
+# Messages Diagral gives with a refusal, as pydiagral keeps them in `detail`
+DETAIL_NO_SUBSCRIPTION = "No subscription found for"
+DETAIL_CLOCK_REFUSED = "Timestamp is too old or invalid"
+DETAIL_ACCESS_LOST = "Invalid API key for this system"
+# Every reason Diagral gives for refusing a webhook URL starts with this
+WEBHOOK_REFUSAL_PREFIX = "Webhook "
 
 # State of an entry's webhook, reported by its diagnostic entities
 WEBHOOK_CONNECTED = "connected"

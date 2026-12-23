@@ -107,8 +107,8 @@ The redirect only acts while `config/.diagral_fake_cloud` exists; the file holds
 
    ```
    POST /api/config/config_entries/flow               {"handler": "diagral"}
-   POST /api/config/config_entries/flow/<flow_id>     {"serial_id": "FAKECENTRAL01"}
-   POST /api/config/config_entries/flow/<flow_id>     {"username": "fake@example.com", "password": "fake-password", "pin_code": "1234"}
+   POST /api/config/config_entries/flow/<flow_id>     {"username": "fake@example.com", "password": "fake-password"}
+   POST /api/config/config_entries/flow/<flow_id>     {"serial_id": "FACADE00C0FFEE", "pin_code": "1234"}
    POST /api/config/config_entries/flow/<flow_id>     {"alarmpanel_options": {"alarmpanel_actiontype_code": "never"}}
    ```
 
@@ -117,7 +117,7 @@ The redirect only acts while `config/.diagral_fake_cloud` exists; the file holds
 5. Disable the fake entry while the fake cloud is still up — websocket `config_entries/disable` with `"disabled_by": "user"`. It unloads cleanly and deletes its subscription. Left enabled, it would send its fake credentials to the real Diagral cloud at the next start and retry forever.
 6. `fake_cloud.sh down`, then ask the human to restart Home Assistant. Do not leave the redirect in place at the end of a session.
 
-Identify the fake entry by `FAKECENTRAL01` in its title, and print only states: the real entry's title is the maintainer's alarm name.
+Identify the fake entry by `FACADE00C0FFEE` in its title, and print only states: the real entry's title is the maintainer's alarm name.
 
 `docker logs -f diagral-fake-cloud` (or `fake_cloud.sh logs`) shows every exchange: `IN` for calls from Home Assistant, `OUT` for webhooks pushed to it, `CTL` for control calls. Credentials are redacted; all data is synthetic.
 
@@ -133,7 +133,7 @@ All on `http://localhost:8099`, JSON bodies. `serial` may be omitted when only o
 | `POST /_control/anomalies` | `{"anomalies": {"sensors": [{"serial": "…", "index": 1, "group": 1, "label": "…", "anomaly_names": [{"id": 1, "name": "Low battery"}]}]}}` or `{"clear": true}` | What `get_anomalies` returns |
 | `POST /_control/rudes` | `{"rudes": [{"name": "Gate", "canal": "1", "mode": "PULSE"}]}` or `{"clear": true}` | What `get_automatism_rudes` returns (none by default) |
 | `POST /_control/webhook` | `{"webhook_url": "https://other.example.net/api/webhook/x"}` or `{"clear": true}` | Sets the subscription as another installation would — to test ownership — or removes it |
-| `POST /_control/fail` | `{"path": "/status", "status": 503, "count": 2}`, `{"delay": 40}` or `{"clear": true}` | Fails (HTTP `status`) and/or delays (`delay` seconds) the next `count` API requests whose path contains `path` (default `/v1/`) — to test retries and availability |
+| `POST /_control/fail` | `{"path": "/status", "status": 503, "count": 2}`, `{"delay": 40}` or `{"clear": true}` | Fails (HTTP `status`) and/or delays (`delay` seconds) the next `count` API requests whose path contains `path` (default `/v1/`) — to test retries and availability. `"detail"` sets the reason in the body, as Diagral gives it: `{"path": "/status", "status": 401, "detail": "Timestamp is too old or invalid", "count": 30}`; `423` or `429` is a busy system |
 | `POST /_control/delay` | `{"seconds": 20, "groups_listed": false}` | Exit delay, as on a real central (about 4 min in production): `start` and `activate_group` report `TEMPO_GROUP` (groups listed or not) for `seconds`, then `GROUP`, and a `STATUS` notification is pushed to Home Assistant. `0` turns it off |
 | `POST /_control/clock` | `{"skew": 42}` | Shifts the `Date` header of every API answer by `skew` seconds (negative: behind), as a host whose clock drifted would see it; pydiagral 2.0.0b4+ measures it as `clock_offset` ≈ `-skew`. `0` turns it off |
 | `POST /_control/notify` | `{"type": "STATUS" \| "ALERT" \| "ANOMALY", "alarm_code": "1130", "group_index": "01", "detail": {…}, "user": {…}}` | POSTs a notification to the webhook Home Assistant registered, host rewritten to `HA_URL`; `"raw": {…}` sends a payload as is |
@@ -146,7 +146,7 @@ Polling goes through the coordinator's debouncer: after `homeassistant.update_en
 
 - The Nabu Casa cloudhook branch cannot be exercised; it stays covered by level 1.
 - State is in memory and lost when the container is rebuilt. A config entry keeps the API key it was given, so the fake adopts any unknown key with its own `FAKEAK` prefix, and logs it; any other key is refused.
-- `server.py` implements what pydiagral 1.6.0 calls. After a pydiagral bump, run `smoke.py` with the new version before trusting the fake.
+- `server.py` implements what pydiagral 2.0.0b5 calls. A wrong PIN gives HTTP 401 `Invalid PIN code`, as Diagral does. Before saving a webhook, the fake POSTs `{"event": "webhook.verification", …}` to Home Assistant, as Diagral does, and refuses the URL with HTTP 422 and Diagral's reason when the answer is not a 2xx within 3 s. After a pydiagral bump, run `smoke.py` with the new version before trusting the fake.
 - An existing **disabled** diagral entry is a realistic condition, not noise: keep the real entry disabled beside the fake one.
 
 ---

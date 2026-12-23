@@ -35,7 +35,7 @@ You'll need just a few details to configure the Diagral integration:
 
 The serial number is located inside your Diagral box.
 To access it, open the box and locate a label with a QR code.
-You'll find a 14-character code - this is your box's serial number.
+You'll find a 14-character code - this is your box's serial number. It is made of digits and the letters A to F; you can type it in lower case. A code in another format is refused before anything is sent to Diagral.
 
 <Image src="https://raw.githubusercontent.com/mguyard/pydiagral/main/docs/how-to-find-diagral-serial.png" alt="Location of System Serial ID"/>
 
@@ -120,19 +120,23 @@ If Diagral rejects the stored API key with HTTP 401, Home Assistant checks the k
 - the list confirms the stored key is absent, or
 - Diagral refuses the account password itself.
 
+It also asks as soon as Diagral refuses the stored Master (PIN) code, whether during an update or an arm or disarm command: the command is not run, and its error says so.
+
 Open the request, type the new password or Master (PIN) code if they changed (leave a field empty to keep the stored value), and confirm. If the stored key is missing, a replacement is created and checked the same way. No key is created before you confirm, and no SMS code is needed.
 
 The password is only used to manage API keys: changing it on the Diagral side does not stop the integration while its key works.
 
 ### Repair when Diagral keeps refusing the key
 
-If Diagral answers HTTP 401 three updates in a row while the key is still listed (about 10 minutes, as the integration polls every 5 minutes), a repair appears in **Settings > System > Repairs** and a warning is written in the logs. The entities stay unavailable while this lasts. The repair lists the likely causes:
+If Diagral answers HTTP 401 three updates in a row while the key is still listed (about 10 minutes, as the integration polls every 5 minutes), a repair appears in **Settings > System > Repairs** and a warning is written in the logs. The entities stay unavailable while this lasts. The repair depends on the reason Diagral gives:
 
-- the key or its secret is no longer accepted: open the repair and confirm to renew the key, as above;
-- the Master (PIN) code changed: update it with `Reconfigure`, then **Credentials**;
-- the clock of the Home Assistant host is wrong: Diagral refuses requests dated too far from its own time, so check that the host sets its time automatically (NTP).
+| Reason | Repair | What to do |
+| --- | --- | --- |
+| The time of the requests is too old or invalid, or the integration measures that the host clock is 10 seconds or more from Diagral's | The clock of the Home Assistant host is wrong, with the offset when measured | Set the host to keep its time automatically (NTP). A new key would be refused the same way, so the repair offers no renewal |
+| The Diagral account no longer has access to the central | The Diagral account lost access to the central | Have the owner of the central give this account access again in the Diagral app: the key then works again by itself. To use another account, update it with `Reconfigure`, then **Credentials** |
+| No reason given | Diagral keeps refusing the key | Open the repair and confirm to renew the key, as above |
 
-When the integration measures that the host clock is 10 seconds or more from Diagral's, the repair says so with the offset instead, and offers no renewal: a new key would be refused the same way. Renewing from `Reconfigure` also names the clock when it is the cause.
+Renewing from `Reconfigure` names the clock or the lost access too, when Diagral gives them as the cause. A refused Master (PIN) code does not wait for this repair: Home Assistant asks for [re-authentication](/integration/setup#re-authentication) at once.
 
 The repair disappears at the first successful update, when Home Assistant asks for [re-authentication](/integration/setup#re-authentication) instead, when the integration is disabled or removed, and when Home Assistant restarts.
 

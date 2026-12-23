@@ -24,17 +24,19 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from aiohttp import ClientSession, ClientTimeout, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 PORT = int(os.environ.get("FAKE_CLOUD_PORT", "8099"))
 # Where Home Assistant listens, as seen from this container. The webhook URL
 # Home Assistant registers is its external URL; only its path is kept.
 HA_URL = os.environ.get("HA_URL", "http://host.docker.internal:8123").rstrip("/")
+# Diagral gives the URL 3 s to answer its verification call
+VERIFY_TIMEOUT = 3
 USERNAME = os.environ.get("FAKE_USERNAME", "fake@example.com")
 PASSWORD = os.environ.get("FAKE_PASSWORD", "fake-password")
 PIN_CODE = os.environ.get("FAKE_PIN_CODE", "1234")
 # The central the fake account owns, listed by `GET /v1/users/systems`
-SERIAL = os.environ.get("FAKE_SERIAL", "FAKECENTRAL01")
+SERIAL = os.environ.get("FAKE_SERIAL", "FACADE00C0FFEE")
 MAX_BODY_LOG = 4000
 
 _LOGGER = logging.getLogger("fake_cloud")
@@ -250,7 +252,7 @@ async def inject_faults(request: web.Request, handler) -> web.StreamResponse:
             _log("CTL", "injecting %s", fault)
             await asyncio.sleep(fault["delay"])
             if fault["status"]:
-                return _error(fault["status"], "Injected fault")
+                return _error(fault["status"], fault["detail"] or "Injected fault")
     return await handler(request)
 
 
@@ -272,7 +274,7 @@ def _require_apikey(
         system.api_keys[key] = "adopted"
         _log("CTL", "adopted API key %s… issued by a previous run", key[:7])
     if pin and request.headers.get("X-PIN-CODE") != PIN_CODE:
-        return _error(403, "Invalid PIN code")
+        return _error(401, "Invalid PIN code")
     return None
 
 
@@ -450,16 +452,19 @@ async def webhook_subscription(request: web.Request) -> web.Response:
             return _error(404, f"No subscription found for {serial}")
         return web.json_response(system.webhook)
 
+    if request.method in ("PUT", "DELETE") and system.webhook is None:
+        return _error(404, f"No subscription found for {serial}")
     if request.method == "DELETE":
         system.webhook = None
         return web.json_response({})
 
     if request.method == "POST" and system.webhook is not None:
         return _error(409, f"Subscription already exists for {serial}")
-    if request.method == "PUT" and system.webhook is None:
-        return _error(409, f"There is no subscription for {serial}")
 
     data = await request.json()
+    if refusal := await _verify_webhook(serial, data["webhook_url"]):
+        # Diagral refuses a URL with 422 whatever the reason
+        return _error(422, refusal)
     system.webhook = {
         "transmitter_id": serial,
         "webhook_url": data["webhook_url"],
@@ -507,6 +512,8 @@ async def control_fail(request: web.Request) -> web.Response:
             "path": data.get("path", "/v1/"),
             "status": data.get("status"),
             "delay": float(data.get("delay", 0)),
+            # A reason Diagral gives, such as "Timestamp is too old or invalid"
+            "detail": data.get("detail"),
         }
         faults.extend(dict(fault) for _ in range(int(data.get("count", 1))))
     return web.json_response({"faults": faults})
@@ -614,6 +621,27 @@ def _notification(system: System, data: dict[str, Any]) -> dict[str, Any]:
     if "raw" in data:
         payload = data["raw"]
     return payload
+
+
+async def _verify_webhook(serial: str, webhook_url: str) -> str | None:
+    """Call the URL as Diagral does before saving it; return why it is refused."""
+    if not webhook_url.startswith("https://"):
+        return "Webhook URL must use https"
+    url = f"{HA_URL}{urlparse(webhook_url).path}"
+    payload = {"event": "webhook.verification", "transmitter_id": serial}
+    _log("OUT", "POST %s body=%s (verification)", url, _short(payload))
+    try:
+        async with (
+            ClientSession(timeout=ClientTimeout(total=VERIFY_TIMEOUT)) as session,
+            session.post(url, json=payload) as response,
+        ):
+            status = response.status
+    except TimeoutError:
+        return f"Webhook endpoint did not answer within {VERIFY_TIMEOUT} s"
+    except ClientError:
+        return "Webhook endpoint could not be reached"
+    _log("OUT", "→ %s (verification)", status)
+    return None if 200 <= status < 300 else f"Webhook endpoint answered {status}"
 
 
 async def _push(system: System, payload: dict[str, Any]) -> tuple[int, str]:

@@ -21,7 +21,9 @@ from pydiagral.exceptions import (
     AuthenticationError,
     ClientError,
     DiagralAPIError,
+    PinCodeError,
     ServerError,
+    SystemBusyError,
 )
 import pytest
 import yaml
@@ -402,6 +404,40 @@ class TestCommands:
             await panel.async_alarm_arm_away(code="9999")
         assert raised.value.translation_key == "invalid_code"
         panel._api.start_system.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("method", "args", "command", "returned"), COMMANDS, ids=COMMAND_IDS
+    )
+    @pytest.mark.parametrize("status", [423, 429], ids=["locked", "too-many"])
+    async def test_busy_system_refuses_without_a_status_read(
+        self, method, args, command, returned, status
+    ):
+        """Diagral refused it before running it: nothing to check or retry."""
+        panel = make_commanded_panel()
+        getattr(panel._api, command).side_effect = SystemBusyError(
+            f"Diagral system busy, retry later (HTTP {status})", status_code=status
+        )
+        with pytest.raises(HomeAssistantError) as raised:
+            await getattr(panel, method)(*args)
+        assert raised.value.translation_key == "system_busy"
+        panel._api.get_system_status.assert_not_awaited()
+        panel.coordinator.async_set_updated_data.assert_not_called()
+
+    async def test_refused_pin_asks_for_reauthentication(self):
+        """Only the user knows the new PIN: the command says so and reauth starts."""
+        panel = make_commanded_panel()
+        panel._api.start_system.side_effect = PinCodeError(
+            "Diagral rejected the PIN code (HTTP 401)",
+            status_code=401,
+            detail="Invalid PIN code",
+        )
+        with pytest.raises(HomeAssistantError) as raised:
+            await panel.async_alarm_arm_away()
+        assert raised.value.translation_key == "pin_refused"
+        panel.coordinator.config_entry.async_start_reauth.assert_called_once_with(
+            panel.hass
+        )
+        panel._api.get_system_status.assert_not_awaited()
 
     @pytest.mark.parametrize(
         "error",

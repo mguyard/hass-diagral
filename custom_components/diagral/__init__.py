@@ -10,7 +10,7 @@ import logging
 from urllib.parse import urlparse
 
 from pydiagral.api import DiagralAPI
-from pydiagral.exceptions import DiagralAPIError
+from pydiagral.exceptions import ConfigurationError, DiagralAPIError
 from pydiagral.models import Webhook
 
 from homeassistant.components.webhook import (
@@ -22,7 +22,7 @@ from homeassistant.components.webhook import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, CONF_WEBHOOK_ID, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
@@ -37,6 +37,7 @@ from .const import (
     CONF_WEBHOOK_URL_HASH,
     CONFIG_MINOR_VERSION,
     CONFIG_VERSION,
+    DETAIL_NO_SUBSCRIPTION,
     DIAGRAL_REQUEST_TIMEOUT,
     DIAGRAL_VENDOR,
     DOMAIN,
@@ -47,10 +48,12 @@ from .const import (
     ISSUE_WEBHOOK_NO_URL,
     ISSUE_WEBHOOK_OWNED_ELSEWHERE,
     ISSUE_WEBHOOK_REGISTRATION_FAILED,
+    ISSUE_WEBHOOK_REGISTRATION_REFUSED,
     WEBHOOK_CHECK_INTERVAL,
     WEBHOOK_CONNECTED,
     WEBHOOK_ISSUES,
     WEBHOOK_OWNED_ELSEWHERE,
+    WEBHOOK_REFUSAL_PREFIX,
     WEBHOOK_STATUS_OF_ISSUE,
     WEBHOOK_UNREGISTERED,
 )
@@ -89,6 +92,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: DiagralConfigEntry) -> b
             session=async_get_clientsession(hass),
             vendor=DIAGRAL_VENDOR,
         )
+    except ConfigurationError as err:
+        # A malformed stored value, such as a serial: retrying cannot fix it
+        _LOGGER.error("Invalid Diagral configuration for %s: %s", entry.title, err)
+        raise ConfigEntryError(
+            translation_domain=DOMAIN, translation_key="invalid_configuration"
+        ) from err
+
+    try:
         coordinator = DiagralDataUpdateCoordinator(hass, entry, api)
         await coordinator.async_config_entry_first_refresh()
 
@@ -98,7 +109,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DiagralConfigEntry) -> b
             )
         except WebhookUnavailable as err:
             # Polling still works; the repair says why events cannot arrive
-            report_webhook_unavailable(hass, entry, err.reason)
+            report_webhook_unavailable(hass, entry, err)
             webhook_id = None
 
         entry.runtime_data = DiagralData(
@@ -220,26 +231,41 @@ def _delete_orphan_issues(hass: HomeAssistant) -> None:
 class WebhookUnavailable(Exception):
     """The webhook could not be registered, so no Diagral event can arrive."""
 
-    def __init__(self, reason: str) -> None:
-        """Keep the repair issue key that explains the failure."""
+    def __init__(self, reason: str, refusal: str | None = None) -> None:
+        """Keep the repair issue key, and why Diagral refused the URL if it said."""
         super().__init__(reason)
         self.reason = reason
+        self.refusal = refusal
+
+
+def webhook_refusal(err: DiagralAPIError) -> str | None:
+    """Return why Diagral refused the webhook URL, when it said so."""
+    detail = err.detail
+    if detail and detail.startswith(WEBHOOK_REFUSAL_PREFIX):
+        return detail
+    return None
 
 
 def report_webhook_unavailable(
-    hass: HomeAssistant, entry: DiagralConfigEntry, reason: str
+    hass: HomeAssistant, entry: DiagralConfigEntry, err: WebhookUnavailable
 ) -> None:
     """Raise the repair issue that explains why no event can arrive."""
+    placeholders = {"entry_title": entry.title}
+    translation_key = err.reason
+    if err.refusal:
+        # Diagral checked the URL itself: its reason says what to fix
+        translation_key = ISSUE_WEBHOOK_REGISTRATION_REFUSED
+        placeholders["refusal"] = err.refusal
     ir.async_create_issue(
         hass,
         DOMAIN,
-        _issue_id(reason, entry),
+        _issue_id(err.reason, entry),
         # Only a Diagral or cloud error can be fixed by retrying
-        is_fixable=reason == ISSUE_WEBHOOK_REGISTRATION_FAILED,
+        is_fixable=err.reason == ISSUE_WEBHOOK_REGISTRATION_FAILED,
         # Intrusion alerts only arrive by webhook, never by polling
         severity=ir.IssueSeverity.ERROR,
-        translation_key=reason,
-        translation_placeholders={"entry_title": entry.title},
+        translation_key=translation_key,
+        translation_placeholders=placeholders,
         data={"entry_id": entry.entry_id},
     )
 
@@ -324,7 +350,7 @@ async def _async_subscribe(
     try:
         actual_webhook: Webhook | None = await api.get_webhook()
     except DiagralAPIError as err:
-        if "No subscription found for" not in str(err):
+        if err.detail != DETAIL_NO_SUBSCRIPTION:
             raise
         actual_webhook = None
 
@@ -418,7 +444,9 @@ async def register_webhook(
             _redact_url(webhook_url),
             err,
         )
-        raise WebhookUnavailable(ISSUE_WEBHOOK_REGISTRATION_FAILED) from err
+        raise WebhookUnavailable(
+            ISSUE_WEBHOOK_REGISTRATION_FAILED, webhook_refusal(err)
+        ) from err
     if not subscribed:
         webhook_async_unregister(hass, webhook_id)
         return None
@@ -440,7 +468,9 @@ async def _async_connect_webhook(
     try:
         webhook_id = await register_webhook(hass, entry, api, source)
     except WebhookUnavailable as err:
-        coordinator.async_set_webhook_status(WEBHOOK_STATUS_OF_ISSUE[err.reason])
+        coordinator.async_set_webhook_status(
+            WEBHOOK_STATUS_OF_ISSUE[err.reason], err.refusal
+        )
         raise
     coordinator.async_set_webhook_status(
         WEBHOOK_CONNECTED if webhook_id else WEBHOOK_OWNED_ELSEWHERE
@@ -463,7 +493,7 @@ async def async_check_webhook(hass: HomeAssistant, entry: DiagralConfigEntry) ->
         try:
             subscription: Webhook | None = await runtime.api.get_webhook()
         except DiagralAPIError as err:
-            if "No subscription found for" not in str(err):
+            if err.detail != DETAIL_NO_SUBSCRIPTION:
                 _LOGGER.debug("Webhook check skipped: %s", type(err).__name__)
                 return
             subscription = None
@@ -520,7 +550,7 @@ async def unregister_webhook(
     try:
         actual_webhook: Webhook | None = await api.get_webhook()
     except DiagralAPIError as err:
-        if "No subscription found for" not in str(err):
+        if err.detail != DETAIL_NO_SUBSCRIPTION:
             _LOGGER.error("Failed to read webhook for %s : %s", entry.title, err)
             done = False
         actual_webhook = None
@@ -534,8 +564,13 @@ async def unregister_webhook(
         try:
             await api.delete_webhook()
         except DiagralAPIError as e:
-            _LOGGER.error("Failed to delete webhook for %s : %s", entry.title, e)
-            done = False
+            if e.detail == DETAIL_NO_SUBSCRIPTION:
+                # Deleted since it was read: what this call wanted
+                _LOGGER.info("Webhook of %s was already deleted", entry.title)
+                _remember_subscription(hass, entry, None)
+            else:
+                _LOGGER.error("Failed to delete webhook for %s : %s", entry.title, e)
+                done = False
         else:
             _LOGGER.info("Webhook successfully deleted for %s", entry.title)
             _remember_subscription(hass, entry, None)
