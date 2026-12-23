@@ -130,6 +130,7 @@ All on `http://localhost:8099`, JSON bodies. `serial` may be omitted when only o
 | `GET /_control/state` | — | Systems, statuses, issued keys, anomalies, registered webhook |
 | `POST /_control/reset` | — | Forget every system and token |
 | `POST /_control/status` | `{"status": "GROUP", "activated_groups": [1, 2]}` | What the next poll returns (`OFF`, `GROUP`, `TEMPO_GROUP`, `PRESENCE`) |
+| `POST /_control/connection` | `{"connected": false}` | Whether the central itself reaches the cloud, as `get_connection_state` reports. While false, the status and the commands answer HTTP 500 "could not establish connection to system", as Diagral does once it notices; the configuration and the anomalies still answer |
 | `POST /_control/anomalies` | `{"anomalies": {"sensors": [{"serial": "…", "index": 1, "group": 1, "label": "…", "anomaly_names": [{"id": 1, "name": "Low battery"}]}]}}` or `{"clear": true}` | What `get_anomalies` returns |
 | `POST /_control/rudes` | `{"rudes": [{"name": "Gate", "canal": "1", "mode": "PULSE"}]}` or `{"clear": true}` | What `get_automatism_rudes` returns (none by default) |
 | `POST /_control/webhook` | `{"webhook_url": "https://other.example.net/api/webhook/x"}` or `{"clear": true}` | Sets the subscription as another installation would — to test ownership — or removes it |
