@@ -18,7 +18,7 @@ from pydiagral import DiagralAPI
 import pydiagral.api
 from pydiagral.exceptions import AuthenticationError, DiagralAPIError
 
-SERIAL = "FAKECENTRAL01"
+SERIAL = "FACADE00C0FFEE"
 ACCOUNT = {"username": "fake@example.com", "password": "fake-password"}
 PIN = "1234"
 
