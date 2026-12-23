@@ -37,6 +37,7 @@ from .const import (
     CONF_SERIAL_ID,
     DEFAULT_SCAN_INTERVAL,
     DETAIL_ACCESS_LOST,
+    DETAIL_CENTRAL_OFFLINE,
     DETAIL_CLOCK_REFUSED,
     DIAGRAL_VENDOR,
     DOMAIN,
@@ -54,8 +55,15 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
+def is_central_offline(err: Exception) -> bool:
+    """Return whether Diagral said it cannot reach the central."""
+    return isinstance(err, ServerError) and err.detail == DETAIL_CENTRAL_OFFLINE
+
+
 def is_transient_error(err: Exception) -> bool:
     """Return whether a failed read may succeed when retried."""
+    if is_central_offline(err):
+        return False
     if isinstance(err, TimeoutError | ClientError | ServerError):
         return True
     status_code = getattr(err, "status_code", None)
@@ -108,6 +116,7 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
         self.webhook_refusal: str | None = None
         self.last_webhook: datetime | None = None
         self.cloud_reachable: bool | None = None
+        self.central_connected: bool | None = None
 
     @callback
     def async_set_webhook_status(self, status: str, refusal: str | None = None) -> None:
@@ -125,7 +134,9 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from Diagral API, retrying transient failures."""
         _LOGGER.debug("Updating data with API instance: %s", id(self.api))
-        self.cloud_reachable = await self._async_ping()
+        self.cloud_reachable, self.central_connected = await asyncio.gather(
+            self._async_ping(), self._async_read_connection_state()
+        )
         # A failed first refresh fails the setup, which Home Assistant retries.
         timeouts = READ_ATTEMPT_TIMEOUTS if self.data else READ_ATTEMPT_TIMEOUTS[:1]
         try:
@@ -136,6 +147,11 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed("Timeout communicating with API") from err
         except DiagralAPIError as err:
             self.last_error = type(err).__name__
+            if is_central_offline(err):
+                self.central_connected = False
+                raise UpdateFailed(
+                    "The alarm central is not connected to the Diagral cloud"
+                ) from err
             if isinstance(err, PinCodeError):
                 # Only the user knows the new PIN: the reauth asks for it
                 clear_auth_failures(self.hass, self.config_entry.entry_id)
@@ -222,6 +238,19 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
             )
             return False
         return True
+
+    async def _async_read_connection_state(self) -> bool | None:
+        """Ask Diagral whether the central is connected, or None if it cannot tell."""
+        try:
+            async with asyncio.timeout(PING_TIMEOUT):
+                state = await self.api.get_connection_state()
+        except (DiagralAPIError, TimeoutError) as err:
+            _LOGGER.debug(
+                "Diagral did not say whether the central is connected (%s)",
+                type(err).__name__,
+            )
+            return None
+        return state.connected
 
     async def _async_read_with_retries(
         self, timeouts: tuple[float, ...]

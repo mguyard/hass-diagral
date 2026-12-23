@@ -16,7 +16,10 @@ from custom_components.diagral.const import (
     READ_RETRY_BUDGET,
     READ_RETRY_PAUSES,
 )
-from custom_components.diagral.coordinator import DiagralDataUpdateCoordinator
+from custom_components.diagral.coordinator import (
+    DiagralDataUpdateCoordinator,
+    is_transient_error,
+)
 from pydiagral.exceptions import (
     AuthenticationError,
     ClientError,
@@ -48,6 +51,9 @@ def make_coordinator(data=OLD_DATA):
     coordinator.data = data
     coordinator.api = MagicMock()
     coordinator.api.ping = AsyncMock(return_value=SimpleNamespace(status="we're alive"))
+    coordinator.api.get_connection_state = AsyncMock(
+        return_value=SimpleNamespace(connected=True)
+    )
     coordinator.api.get_configuration = AsyncMock(return_value=MagicMock(groups=[]))
     coordinator.api.get_devices_info = AsyncMock(return_value=MagicMock())
     coordinator.api.get_system_status = AsyncMock(return_value=MagicMock())
@@ -474,7 +480,7 @@ class TestDeadlines:
     """Tests for the per-attempt deadlines and the overall budget."""
 
     async def test_each_attempt_gets_a_longer_deadline(self, sleep):
-        """After the ping, attempts run under 30, 45 then 60 s, inside the budget."""
+        """After the ping and connection check, attempts run under 30, 45, 60 s."""
         coordinator = make_coordinator()
         coordinator.api.get_system_status.side_effect = ServerError("HTTP 500")
         real_timeout = asyncio.timeout
@@ -486,6 +492,7 @@ class TestDeadlines:
         ):
             await coordinator._async_update_data()
         assert [args.args[0] for args in timeout.call_args_list] == [
+            PING_TIMEOUT,
             PING_TIMEOUT,
             READ_RETRY_BUDGET,
             *READ_ATTEMPT_TIMEOUTS,
@@ -631,6 +638,120 @@ def make_device_coordinator(sw_version: str | None) -> tuple[MagicMock, MagicMoc
         else SimpleNamespace(id="device1", sw_version=sw_version)
     )
     return coordinator, registry
+
+
+def central_offline() -> ServerError:
+    """Return Diagral's answer once it knows the central is offline."""
+    return ServerError(
+        "Diagral service error (HTTP 500): could not establish connection to system",
+        status_code=500,
+        detail="could not establish connection to system",
+    )
+
+
+class TestCentralConnection:
+    """Each refresh asks Diagral whether the central itself is connected."""
+
+    @pytest.mark.parametrize(
+        "connected", [True, False, None], ids=["online", "offline", "unknown"]
+    )
+    async def test_answer_is_kept(self, sleep, connected):
+        """Diagral's answer is kept as is: a missing value stays unknown."""
+        coordinator = make_coordinator()
+        coordinator.api.get_connection_state.return_value = SimpleNamespace(
+            connected=connected
+        )
+
+        await coordinator._async_update_data()
+
+        coordinator.api.get_connection_state.assert_awaited_once()
+        assert coordinator.central_connected is connected
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ServerError("HTTP 503"),
+            ClientError("Network error"),
+            AuthenticationError("HTTP 401", status_code=401),
+        ],
+        ids=["server-error", "network", "refused"],
+    )
+    async def test_unanswered_question_is_unknown(self, sleep, error):
+        """A failed answer says nothing about the central, and the reads go on."""
+        coordinator = make_coordinator()
+        coordinator.api.get_connection_state.side_effect = error
+
+        await coordinator._async_update_data()
+
+        assert coordinator.central_connected is None
+        coordinator.api.get_system_status.assert_awaited()
+
+    async def test_hung_question_is_cut_short(self, sleep):
+        """An answer that never comes gives up instead of holding the refresh."""
+        coordinator = make_coordinator()
+
+        async def hang() -> None:
+            await asyncio.Event().wait()
+
+        coordinator.api.get_connection_state.side_effect = hang
+        with patch.object(coordinator_module, "PING_TIMEOUT", 0.01):
+            await coordinator._async_update_data()
+
+        assert coordinator.central_connected is None
+
+    async def test_answer_survives_failed_reads(self, sleep):
+        """Asked before the reads, the answer is kept when they fail."""
+        coordinator = make_coordinator()
+        coordinator.api.get_connection_state.return_value = SimpleNamespace(
+            connected=False
+        )
+        coordinator.api.get_system_status.side_effect = central_offline()
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert coordinator.central_connected is False
+
+    async def test_offline_central_is_not_retried(self, sleep):
+        """Retrying cannot reach an offline central: the update fails at once."""
+        coordinator = make_coordinator()
+        coordinator.api.get_system_status.side_effect = central_offline()
+
+        with pytest.raises(UpdateFailed, match="not connected"):
+            await coordinator._async_update_data()
+
+        coordinator.api.get_system_status.assert_awaited_once()
+        sleep.assert_not_awaited()
+
+    async def test_offline_answer_marks_the_central_offline(self, sleep):
+        """Diagral saying so outright outweighs an unanswered question."""
+        coordinator = make_coordinator()
+        coordinator.api.get_connection_state.side_effect = ClientError("Network")
+        coordinator.api.get_system_status.side_effect = central_offline()
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert coordinator.central_connected is False
+
+    @pytest.mark.parametrize(
+        ("error", "transient"),
+        [
+            (central_offline(), False),
+            (
+                ServerError(
+                    "Diagral service error (HTTP 503)",
+                    status_code=503,
+                    detail="SOAP service temporarily unavailable.",
+                ),
+                True,
+            ),
+        ],
+        ids=["offline", "not-noticed-yet"],
+    )
+    def test_only_a_known_offline_central_is_final(self, error, transient):
+        """The 503 may also be a Diagral fault, so it is still retried."""
+        assert is_transient_error(error) is transient
 
 
 class TestDeviceInfo:

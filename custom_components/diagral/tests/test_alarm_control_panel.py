@@ -423,6 +423,25 @@ class TestCommands:
         panel._api.get_system_status.assert_not_awaited()
         panel.coordinator.async_set_updated_data.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("method", "args", "command", "returned"), COMMANDS, ids=COMMAND_IDS
+    )
+    async def test_offline_central_is_named_without_a_status_read(
+        self, method, args, command, returned
+    ):
+        """Diagral could not reach the central: the command did not run."""
+        panel = make_commanded_panel()
+        getattr(panel._api, command).side_effect = ServerError(
+            "Diagral service error (HTTP 500): could not establish connection to system",
+            status_code=500,
+            detail="could not establish connection to system",
+        )
+        with pytest.raises(HomeAssistantError) as raised:
+            await getattr(panel, method)(*args)
+        assert raised.value.translation_key == "central_offline"
+        panel._api.get_system_status.assert_not_awaited()
+        panel.coordinator.async_set_updated_data.assert_not_called()
+
     async def test_refused_pin_asks_for_reauthentication(self):
         """Only the user knows the new PIN: the command says so and reauth starts."""
         panel = make_commanded_panel()

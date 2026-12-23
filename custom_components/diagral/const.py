@@ -109,6 +109,8 @@ ISSUE_AUTH_FAILURE_ACCESS = "auth_failure_access"
 DETAIL_NO_SUBSCRIPTION = "No subscription found for"
 DETAIL_CLOCK_REFUSED = "Timestamp is too old or invalid"
 DETAIL_ACCESS_LOST = "Invalid API key for this system"
+# Diagral knows the central is offline; its 503 before noticing may be a cloud fault
+DETAIL_CENTRAL_OFFLINE = "could not establish connection to system"
 # Every reason Diagral gives for refusing a webhook URL starts with this
 WEBHOOK_REFUSAL_PREFIX = "Webhook "
 
