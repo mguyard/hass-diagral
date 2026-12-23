@@ -119,6 +119,7 @@ def make_entry() -> MagicMock:
     coordinator.last_success = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
     coordinator.last_error = "ServerError"
     coordinator.webhook_status = "owned_elsewhere"
+    coordinator.webhook_refusal = "Webhook endpoint answered 500"
     coordinator.last_webhook = None
     device = SimpleNamespace(index=1, label=SECRETS["device"])
     coordinator.data = {
@@ -193,6 +194,7 @@ async def test_diagnostics_report_health_and_counts():
         },
     }
     assert result["health"]["webhook"]["status"] == "owned_elsewhere"
+    assert result["health"]["webhook"]["refusal"] == "Webhook endpoint answered 500"
     assert result["health"]["webhook"]["last_received"] is None
     assert result["health"]["repairs"] == ["webhook_owned_elsewhere"]
     assert result["health"]["pydiagral"]

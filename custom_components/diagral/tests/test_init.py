@@ -20,7 +20,9 @@ from custom_components.diagral import (
     async_setup_entry,
     async_unload_entry,
     register_webhook,
+    report_webhook_unavailable,
     unregister_webhook,
+    webhook_refusal,
 )
 from custom_components.diagral.const import (
     CONF_PIN_CODE,
@@ -34,18 +36,19 @@ from custom_components.diagral.const import (
     ISSUE_WEBHOOK_NO_URL,
     ISSUE_WEBHOOK_OWNED_ELSEWHERE,
     ISSUE_WEBHOOK_REGISTRATION_FAILED,
+    ISSUE_WEBHOOK_REGISTRATION_REFUSED,
     WEBHOOK_CONNECTED,
     WEBHOOK_NO_URL,
     WEBHOOK_OWNED_ELSEWHERE,
     WEBHOOK_REGISTRATION_FAILED,
     WEBHOOK_UNREGISTERED,
 )
-from pydiagral.exceptions import DiagralAPIError
+from pydiagral.exceptions import ConfigurationError, DiagralAPIError, ValidationError
 import pytest
 
 from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.const import CONF_WEBHOOK_ID
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers.network import NoURLAvailableError
 
 WEBHOOK_ID = "SECRETWEBHOOKID"
@@ -54,7 +57,11 @@ OWN_NEW_URL = f"{OWN_HOST}/api/webhook/{WEBHOOK_ID}"
 OWN_OLD_URL = f"{OWN_HOST}/api/webhook/OLDID"
 OTHER_URL = "https://other.example.net/api/webhook/OTHERSECRETID"
 CLOUDHOOK_URL = "https://hooks.nabu.casa/SECRETCLOUDHOOK"
-NO_SUBSCRIPTION = DiagralAPIError("No subscription found for FAKECENTRAL01")
+NO_SUBSCRIPTION = DiagralAPIError(
+    "Diagral API error (HTTP 404): No subscription found for",
+    status_code=404,
+    detail="No subscription found for",
+)
 
 
 def url_hash(url: str) -> str:
@@ -453,6 +460,30 @@ class TestSetupEntry:
 
         assert api_cls.call_args.kwargs["vendor"] == DIAGRAL_VENDOR
 
+    async def test_malformed_stored_value_fails_for_good(self):
+        """Retrying cannot fix a malformed serial: no endless setup retries."""
+        api_cls = MagicMock(
+            side_effect=ConfigurationError(
+                "serial_id must be 14 hexadecimal characters, or None"
+            )
+        )
+        coordinator_cls = MagicMock()
+        with (
+            patch("custom_components.diagral.DiagralConfigData"),
+            patch("custom_components.diagral.asdict", return_value=MagicMock()),
+            patch("custom_components.diagral.DiagralAPI", api_cls),
+            patch(
+                "custom_components.diagral.DiagralDataUpdateCoordinator",
+                coordinator_cls,
+            ),
+            patch("custom_components.diagral.async_get_clientsession"),
+            pytest.raises(ConfigEntryError) as raised,
+        ):
+            await async_setup_entry(MagicMock(), MagicMock())
+
+        assert raised.value.translation_key == "invalid_configuration"
+        coordinator_cls.assert_not_called()
+
 
 def stored_webhook_id(hass: MagicMock) -> str | None:
     """Return the webhook id written to the entry, if any."""
@@ -522,6 +553,34 @@ class TestWebhookLifecycle:
         # The handler registered first is removed once Diagral fails
         assert [c[0] for c in local.mock_calls][-2:] == ["register", "unregister"]
 
+    async def test_diagral_reason_for_refusing_the_url_is_kept(self, cloud, issues):
+        """Diagral checked the URL: its reason travels with the failure."""
+        api = make_api(None)
+        api.register_webhook = AsyncMock(
+            side_effect=ValidationError(
+                "Diagral request validation error (HTTP 422): "
+                "Webhook endpoint did not answer within 3 s",
+                status_code=422,
+                detail="Webhook endpoint did not answer within 3 s",
+            )
+        )
+
+        with pytest.raises(WebhookUnavailable) as raised:
+            await run_register(make_entry(), api)
+
+        assert raised.value.reason == ISSUE_WEBHOOK_REGISTRATION_FAILED
+        assert raised.value.refusal == "Webhook endpoint did not answer within 3 s"
+
+    @pytest.mark.parametrize(
+        "detail",
+        [None, "Subscription already exists", "serial_id must be 14 hex"],
+        ids=["no-detail", "other-detail", "serial"],
+    )
+    def test_only_a_webhook_reason_is_a_refusal(self, detail):
+        """Other details do not say what to fix in the URL."""
+        err = DiagralAPIError("x", status_code=400, detail=detail)
+        assert webhook_refusal(err) is None
+
     async def test_no_url_is_reported(self, cloud, issues):
         """Without an external HTTPS URL, the reason is the missing URL."""
         api = make_api(None)
@@ -557,6 +616,23 @@ class TestUnregisterResult:
             )
 
         assert result is False
+
+    async def test_subscription_deleted_meanwhile_returns_true(self, cloud):
+        """Gone between the read and the delete: what the call wanted."""
+        api = make_api(OWN_OLD_URL)
+        api.delete_webhook = AsyncMock(side_effect=NO_SUBSCRIPTION)
+        hass = MagicMock()
+        with patch("custom_components.diagral.webhook_async_unregister"):
+            result = await unregister_webhook(
+                hass, make_entry(OWN_OLD_URL), api, WEBHOOK_ID, "test"
+            )
+
+        assert result is True
+        # The subscription is forgotten, as after a deletion of its own
+        assert (
+            CONF_WEBHOOK_URL_HASH
+            not in hass.config_entries.async_update_entry.call_args.kwargs["data"]
+        )
 
     async def test_deleted_subscription_returns_true(self, cloud):
         """A deleted subscription is reported as done."""
@@ -606,8 +682,53 @@ class TestSetupReportsWebhookFailure:
         assert kwargs["is_fixable"] is fixable
         assert entry.runtime_data.webhook_id is None
         coord.return_value.async_set_webhook_status.assert_called_with(
-            reason.removeprefix("webhook_")
+            reason.removeprefix("webhook_"), None
         )
+
+    async def test_refusal_is_kept_for_the_diagnostics(self, issues):
+        """The diagnostics say why Diagral refused the URL."""
+        hass = MagicMock()
+        hass.config_entries.async_forward_entry_setups = AsyncMock()
+        refused = WebhookUnavailable(
+            ISSUE_WEBHOOK_REGISTRATION_FAILED, "Webhook URL must use https"
+        )
+        with (
+            patch("custom_components.diagral.DiagralConfigData"),
+            patch("custom_components.diagral.asdict", return_value=MagicMock()),
+            patch("custom_components.diagral.DiagralAPI"),
+            patch("custom_components.diagral.DiagralDataUpdateCoordinator") as coord,
+            patch("custom_components.diagral.async_get_clientsession"),
+            patch(
+                "custom_components.diagral.register_webhook",
+                AsyncMock(side_effect=refused),
+            ),
+        ):
+            coord.return_value.async_config_entry_first_refresh = AsyncMock()
+            assert await async_setup_entry(hass, make_entry()) is True
+
+        coord.return_value.async_set_webhook_status.assert_called_with(
+            WEBHOOK_REGISTRATION_FAILED, "Webhook URL must use https"
+        )
+
+    def test_refused_url_names_diagral_reason(self, issues):
+        """Same issue, so the same retry, worded with what to fix."""
+        report_webhook_unavailable(
+            MagicMock(),
+            make_entry(),
+            WebhookUnavailable(
+                ISSUE_WEBHOOK_REGISTRATION_FAILED, "Webhook URL must use https"
+            ),
+        )
+
+        kwargs = issues.async_create_issue.call_args.kwargs
+        assert issues.async_create_issue.call_args.args[2] == (
+            f"{ISSUE_WEBHOOK_REGISTRATION_FAILED}_entry1"
+        )
+        assert kwargs["translation_key"] == ISSUE_WEBHOOK_REGISTRATION_REFUSED
+        assert kwargs["translation_placeholders"]["refusal"] == (
+            "Webhook URL must use https"
+        )
+        assert kwargs["is_fixable"] is True
 
 
 def make_checked_entry(status: str, subscription: str | None) -> MagicMock:
@@ -698,7 +819,7 @@ class TestHourlyCheck:
         await run_check(entry, register)
 
         entry.runtime_data.coordinator.async_set_webhook_status.assert_called_with(
-            WEBHOOK_NO_URL
+            WEBHOOK_NO_URL, None
         )
 
     async def test_unregistered_by_the_user_stays_so(self, cloud, issues):

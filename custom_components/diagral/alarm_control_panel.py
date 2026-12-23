@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from pydiagral.api import DiagralAPI
-from pydiagral.exceptions import DiagralAPIError
+from pydiagral.exceptions import DiagralAPIError, PinCodeError, SystemBusyError
 from pydiagral.models import (
     AlarmConfiguration,
     Group,
@@ -41,6 +41,7 @@ from .const import (
     DOMAIN,
     ENTRY_WEBHOOK_SIGNAL,
     INPUT_GROUPS,
+    ISSUE_WEBHOOK_REGISTRATION_REFUSED,
     SERVICE_ARM_GROUP,
     SERVICE_DISARMGROUP,
     SERVICE_REGISTER_WEBHOOK,
@@ -279,6 +280,16 @@ class DiagralAlarmControlPanel(DiagralEntity, AlarmControlPanelEntity):
         try:
             async with asyncio.timeout(COMMAND_TIMEOUT):
                 status = await command()
+        except SystemBusyError as err:
+            # Diagral refused it before running it: nothing to check
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="system_busy"
+            ) from err
+        except PinCodeError as err:
+            self.coordinator.config_entry.async_start_reauth(self.hass)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="pin_refused"
+            ) from err
         except (DiagralAPIError, TimeoutError) as err:
             if not is_transient_error(err):
                 raise HomeAssistantError(
@@ -355,8 +366,14 @@ class DiagralAlarmControlPanel(DiagralEntity, AlarmControlPanelEntity):
             )
         except WebhookUnavailable as err:
             entry.runtime_data.coordinator.async_set_webhook_status(
-                WEBHOOK_STATUS_OF_ISSUE[err.reason]
+                WEBHOOK_STATUS_OF_ISSUE[err.reason], err.refusal
             )
+            if err.refusal:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key=ISSUE_WEBHOOK_REGISTRATION_REFUSED,
+                    translation_placeholders={"refusal": err.refusal},
+                ) from err
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key=err.reason
             ) from err

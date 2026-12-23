@@ -303,3 +303,29 @@ async def test_far_clock_is_named_by_the_repair():
 
     assert result["errors"] == {"base": "clock_offset"}
     assert result["description_placeholders"]["clock_offset"] == "-42 s"
+
+
+@pytest.mark.parametrize(
+    ("raised", "error"),
+    [
+        ("clock", "clock_refused"),
+        ("access", "access_lost"),
+    ],
+    ids=["clock-refused", "access-lost"],
+)
+async def test_known_refusal_is_named_by_the_repair(raised, error):
+    """A new key would be refused too: the repair names what to fix."""
+    from custom_components.diagral.api_keys import AccessLostError, ClockOffsetError
+
+    exception = ClockOffsetError(None) if raised == "clock" else AccessLostError()
+    flow = make_auth_flow(MagicMock(title="fake home (FAKECENTRAL01)"))
+    with patch(
+        "custom_components.diagral.repairs.async_renew_api_key",
+        AsyncMock(side_effect=exception),
+    ):
+        result = await flow.async_step_confirm({})
+
+    assert result["errors"] == {"base": error}
+    assert result["description_placeholders"] == {
+        "entry_title": "fake home (FAKECENTRAL01)"
+    }

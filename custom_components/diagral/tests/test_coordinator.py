@@ -280,9 +280,14 @@ class TestMissingApiKey:
         "error",
         [
             AuthenticationError("HTTP 403", status_code=403),
-            PinCodeError("PIN refused", status_code=401),
+            AuthenticationError(
+                "HTTP 401", status_code=401, detail="Timestamp is too old or invalid"
+            ),
+            AuthenticationError(
+                "HTTP 401", status_code=401, detail="Invalid API key for this system"
+            ),
         ],
-        ids=["not-401", "pin-refused"],
+        ids=["not-401", "clock-refused", "access-lost"],
     )
     async def test_other_auth_failures_do_not_check_api_key(self, sleep, error):
         """Only an account 401 calls the independent key check."""
@@ -347,7 +352,7 @@ class TestAuthFailureStreak:
 
         assert isinstance(error, UpdateFailed)
         streak.record.assert_called_once_with(
-            coordinator.hass, coordinator.config_entry, None
+            coordinator.hass, coordinator.config_entry, None, None
         )
         streak.clear.assert_not_called()
 
@@ -362,8 +367,54 @@ class TestAuthFailureStreak:
         )
 
         streak.record.assert_called_once_with(
-            coordinator.hass, coordinator.config_entry, 42.0
+            coordinator.hass, coordinator.config_entry, 42.0, None
         )
+
+    @pytest.mark.parametrize(
+        "detail",
+        ["Timestamp is too old or invalid", "Invalid API key for this system"],
+        ids=["clock-refused", "access-lost"],
+    )
+    async def test_refusal_reason_is_counted_without_asking_the_account(
+        self, sleep, streak, detail
+    ):
+        """Diagral said why: the account is not asked, the reason goes along."""
+        coordinator = make_coordinator()
+        coordinator.api.clock_offset = 3.0
+        coordinator.api.get_system_status.side_effect = AuthenticationError(
+            "HTTP 401", status_code=401, detail=detail
+        )
+        api_cls = MagicMock()
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        api_cls.assert_not_called()
+        streak.record.assert_called_once_with(
+            coordinator.hass, coordinator.config_entry, 3.0, detail
+        )
+
+    async def test_refused_pin_hands_over_to_reauthentication(self, sleep, streak):
+        """Only the user knows the new PIN: the reauth asks for it, at once."""
+        coordinator = make_coordinator()
+        coordinator.api.get_system_status.side_effect = PinCodeError(
+            "PIN refused", status_code=401, detail="Invalid PIN code"
+        )
+        api_cls = MagicMock()
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(ConfigEntryAuthFailed),
+        ):
+            await coordinator._async_update_data()
+
+        api_cls.assert_not_called()
+        streak.clear.assert_called_once_with(coordinator.hass, "entry1")
+        streak.record.assert_not_called()
+        sleep.assert_not_awaited()
 
     async def test_refused_account_hands_over_to_reauthentication(self, sleep, streak):
         """Key and password both refused: only a new password can fix it."""

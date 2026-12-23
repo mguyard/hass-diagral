@@ -28,7 +28,10 @@
             "renew_pin_refused": "Diagral refused the Master (PIN) code while checking the new key, so no key was kept. Update the PIN with Credentials, then try again.",
             "no_api_key_selected": "Choose at least one key, or tick the option to delete every other key.",
             "current_key_not_listed": "Diagral no longer lists this entry's own key. Renew it first, before deleting any other key.",
-            "clock_offset": "The clock of the Home Assistant host differs from Diagral's by {clock_offset} (positive: ahead), so Diagral refuses the new key too. Correct the host time (NTP), then try again."
+            "clock_offset": "The clock of the Home Assistant host differs from Diagral's by {clock_offset} (positive: ahead), so Diagral refuses the new key too. Correct the host time (NTP), then try again.",
+            "clock_refused": "Diagral refuses the time of the requests: the clock of the Home Assistant host is wrong. Set the host to keep its time automatically (NTP), then try again.",
+            "access_lost": "This Diagral account no longer has access to this central. Have the owner of the central give it access again in the Diagral app, then try again.",
+            "invalid_serial": "A serial ID has exactly 14 characters, digits and letters A to F, as printed on the label of the module."
         },
         "step": {
             "user": {
@@ -294,14 +297,16 @@
                 "step": {
                     "confirm": {
                         "title": "Diagral refuses the access",
-                        "description": "Diagral answers HTTP 401 to **{entry_title}** for several updates in a row, although its API key is still listed for the central. The entities stay unavailable while this lasts.\n\nLikely causes, from the most frequent:\n- **The key or its secret is no longer accepted.** Renewing the key below fixes it.\n- **The Master (PIN) code changed.** Update it with `Reconfigure` → **Credentials**.\n- **The clock of the Home Assistant host is wrong.** Diagral refuses requests dated too far from its own time: check that the host sets its time automatically (NTP).\n\nConfirm to create a new API key, check it against the central, save it and reload the integration. The previous key is deleted afterwards. Entities and options are kept."
+                        "description": "Diagral answers HTTP 401 to **{entry_title}** for several updates in a row, although its API key is still listed for the central. The entities stay unavailable while this lasts.\n\nLikely causes, from the most frequent:\n- **The key or its secret is no longer accepted.** Renewing the key below fixes it.\n- **The clock of the Home Assistant host is wrong.** Diagral refuses requests dated too far from its own time: check that the host sets its time automatically (NTP).\n\nConfirm to create a new API key, check it against the central, save it and reload the integration. The previous key is deleted afterwards. Entities and options are kept."
                     }
                 },
                 "error": {
                     "renew_pin_refused": "Diagral refused the Master (PIN) code while checking the new key, so no key was kept. Update the PIN with Reconfigure → Credentials, then try again.",
                     "invalid_auth": "Diagral refused the stored account. Update it with Reconfigure → Credentials.",
                     "cannot_connect": "Could not reach Diagral. Try again later.",
-                    "clock_offset": "The clock of the Home Assistant host differs from Diagral's by {clock_offset} (positive: ahead), so Diagral refuses the new key too. Correct the host time (NTP), then try again."
+                    "clock_offset": "The clock of the Home Assistant host differs from Diagral's by {clock_offset} (positive: ahead), so Diagral refuses the new key too. Correct the host time (NTP), then try again.",
+                    "clock_refused": "Diagral refuses the time of the requests, so it refuses the new key too. Set the host to keep its time automatically (NTP), then try again.",
+                    "access_lost": "This Diagral account no longer has access to the central, so a new key would be refused too. Have the owner give it access again in the Diagral app."
                 },
                 "abort": {
                     "entry_removed": "This Diagral entry no longer exists."
@@ -311,6 +316,29 @@
         "auth_failure_clock": {
             "title": "The clock of the Home Assistant host is wrong: Diagral refuses {entry_title}",
             "description": "Diagral answers HTTP 401 to **{entry_title}** for several updates in a row, and the clock of the Home Assistant host differs from Diagral's by **{clock_offset}** (positive: ahead). Diagral refuses requests dated too far from its own time, so this is the most likely cause; renewing the API key would not help.\n\nSet the host to keep its time automatically (NTP), or correct its time. This warning disappears at the first successful update."
+        },
+        "auth_failure_clock_refused": {
+            "title": "The clock of the Home Assistant host is wrong: Diagral refuses {entry_title}",
+            "description": "Diagral answers HTTP 401 to **{entry_title}** for several updates in a row, and says the time of the requests is too old or invalid. Diagral refuses requests dated too far from its own time; renewing the API key would not help.\n\nSet the host to keep its time automatically (NTP), or correct its time. This warning disappears at the first successful update."
+        },
+        "auth_failure_access": {
+            "title": "The Diagral account of {entry_title} lost access to the central",
+            "description": "Diagral answers HTTP 401 to **{entry_title}** for several updates in a row, because the Diagral account used by this integration no longer has access to the central. The entities stay unavailable while this lasts.\n\nHave the owner of the central give this account access again in the Diagral app: the API key then works again by itself. Renewing the key would not help, as the same account would create it. To use another account, update it with `Reconfigure` → **Credentials**. This warning disappears at the first successful update."
+        },
+        "webhook_registration_refused": {
+            "title": "Diagral refused the webhook address of {entry_title}",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Retry the Diagral webhook registration",
+                        "description": "Diagral refused the webhook address of **{entry_title}**: **{refusal}**. Diagral calls the address before saving it, and it must be HTTPS, reachable from the internet, and answer within 3 seconds, without redirect. Until then, Home Assistant does not receive Diagral events: intrusion alerts only arrive this way, so the alarm panel cannot show *triggered*. Polling still updates the arming state every 5 minutes.\n\nCheck the external URL of Home Assistant (Settings → System → Network), or use Home Assistant Cloud, then confirm below to try again."
+                    }
+                },
+                "abort": {
+                    "entry_not_loaded": "The Diagral integration is not loaded. Reload it, then try again.",
+                    "retry_failed": "The registration failed again. Check the logs, then try again later."
+                }
+            }
         }
     },
     "exceptions": {
@@ -331,6 +359,18 @@
         },
         "webhook_unregistration_failed": {
             "message": "The Diagral webhook subscription could not be read or deleted. Check the logs, then try again."
+        },
+        "system_busy": {
+            "message": "The alarm is busy (a video capture or another command is running). Diagral did not run the command: try again in a moment."
+        },
+        "pin_refused": {
+            "message": "Diagral refused the Master (PIN) code stored in the integration, so the command was not run. Type the current code in the re-authentication Home Assistant now asks for."
+        },
+        "invalid_configuration": {
+            "message": "The stored Diagral configuration is invalid (serial ID, e-mail address, password or Master (PIN) code). Remove and add the integration again."
+        },
+        "webhook_registration_refused": {
+            "message": "Diagral refused the webhook address: {refusal}. Check the external URL of Home Assistant, then try again."
         }
     }
 }

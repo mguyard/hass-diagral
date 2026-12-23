@@ -15,8 +15,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
 from . import WebhookUnavailable, register_webhook
-from .api_keys import ClockOffsetError, async_renew_api_key
-from .auth_failures import clear_auth_failures, format_clock_offset
+from .api_keys import (
+    AccessLostError,
+    ClockOffsetError,
+    async_renew_api_key,
+    renewal_form_errors,
+)
+from .auth_failures import clear_auth_failures
 from .const import (
     DOMAIN,
     ISSUE_AUTH_FAILURE,
@@ -139,9 +144,9 @@ class AuthFailureFlow(RepairsFlow):
                 return self.async_abort(reason="entry_removed")
             try:
                 await async_renew_api_key(self.hass, entry)
-            except ClockOffsetError as err:
-                errors["base"] = "clock_offset"
-                placeholders["clock_offset"] = format_clock_offset(err.offset)
+            except (ClockOffsetError, AccessLostError) as err:
+                errors, extra = renewal_form_errors(err)
+                placeholders.update(extra)
             except PinCodeError:
                 errors["base"] = "renew_pin_refused"
             except AuthenticationError:

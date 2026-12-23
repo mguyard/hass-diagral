@@ -98,6 +98,8 @@ async def async_get_config_entry_diagnostics(
             },
             "webhook": {
                 "status": coordinator.webhook_status,
+                # One of Diagral's fixed reasons: never a URL or a serial
+                "refusal": coordinator.webhook_refusal,
                 "last_received": _iso(coordinator.last_webhook),
                 "check_interval": WEBHOOK_CHECK_INTERVAL,
             },

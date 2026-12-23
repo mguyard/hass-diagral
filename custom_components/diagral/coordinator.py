@@ -36,6 +36,8 @@ from .const import (
     CONF_API_KEY,
     CONF_SERIAL_ID,
     DEFAULT_SCAN_INTERVAL,
+    DETAIL_ACCESS_LOST,
+    DETAIL_CLOCK_REFUSED,
     DIAGRAL_VENDOR,
     DOMAIN,
     HTTP_SERVER_ERROR,
@@ -102,13 +104,16 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
         self.last_success: datetime | None = None
         self.last_error: str | None = None
         self.webhook_status: str | None = None
+        # Why Diagral refused the webhook URL, when it said so
+        self.webhook_refusal: str | None = None
         self.last_webhook: datetime | None = None
         self.cloud_reachable: bool | None = None
 
     @callback
-    def async_set_webhook_status(self, status: str) -> None:
+    def async_set_webhook_status(self, status: str, refusal: str | None = None) -> None:
         """Record the state of the webhook and refresh the entities."""
         self.webhook_status = status
+        self.webhook_refusal = refusal
         self.async_update_listeners()
 
     @callback
@@ -131,48 +136,25 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed("Timeout communicating with API") from err
         except DiagralAPIError as err:
             self.last_error = type(err).__name__
+            if isinstance(err, PinCodeError):
+                # Only the user knows the new PIN: the reauth asks for it
+                clear_auth_failures(self.hass, self.config_entry.entry_id)
+                raise ConfigEntryAuthFailed(
+                    "Diagral refused the stored PIN code"
+                ) from err
             if (
                 isinstance(err, AuthenticationError)
-                and not isinstance(err, PinCodeError)
                 and err.status_code == HTTPStatus.UNAUTHORIZED
             ):
-                try:
-                    # A 401 alone can also mean a wrong PIN or a cloud error.
-                    # A new client avoids a cached bearer token that may have
-                    # expired while normal signed reads kept working.
-                    async with DiagralAPI(
-                        username=self.config_entry.data[CONF_USERNAME],
-                        password=self.config_entry.data[CONF_PASSWORD],
-                        request_timeout=INTERACTIVE_REQUEST_TIMEOUT,
-                        session=self.api.session,
-                        vendor=DIAGRAL_VENDOR,
-                    ) as account_api:
-                        systems = await account_api.get_systems()
-                except AuthenticationError as account_err:
-                    # The password is refused too: only the user can fix it
-                    clear_auth_failures(self.hass, self.config_entry.entry_id)
-                    raise ConfigEntryAuthFailed(
-                        "Diagral refused the stored account"
-                    ) from account_err
-                except DiagralAPIError:
-                    pass
-                else:
-                    if (
-                        stored_key_is_listed(
-                            systems,
-                            self.config_entry.data[CONF_SERIAL_ID],
-                            self.config_entry.data[CONF_API_KEY],
-                        )
-                        is False
-                    ):
-                        # Home Assistant raises its own repair for a reauth
-                        clear_auth_failures(self.hass, self.config_entry.entry_id)
-                        raise ConfigEntryAuthFailed(
-                            "The stored Diagral API key is absent from the central"
-                        ) from err
-                # The key may still work or not: a renewal may fix it
+                # A clock or a lost access is said outright: no need to ask the account
+                if err.detail not in (DETAIL_CLOCK_REFUSED, DETAIL_ACCESS_LOST):
+                    await self._async_check_stored_key(err)
+                # The repair fits the cause; only a refused key offers a renewal
                 record_auth_failure(
-                    self.hass, self.config_entry, read_clock_offset(self.api)
+                    self.hass,
+                    self.config_entry,
+                    read_clock_offset(self.api),
+                    err.detail,
                 )
             raise UpdateFailed(f"Error communicating with API: {err}") from err
 
@@ -186,6 +168,48 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
         self.data = updated_data
         await self._update_device_info()
         return updated_data
+
+    async def _async_check_stored_key(self, err: AuthenticationError) -> None:
+        """Ask the account whether the refused key still exists.
+
+        Raises ConfigEntryAuthFailed when the account's password or the key is
+        gone, as only the user can fix either; returns when the key is listed or
+        the account cannot tell.
+        """
+        try:
+            # A 401 alone can also mean a cloud error.
+            # A new client avoids a cached bearer token that may have
+            # expired while normal signed reads kept working.
+            async with DiagralAPI(
+                username=self.config_entry.data[CONF_USERNAME],
+                password=self.config_entry.data[CONF_PASSWORD],
+                request_timeout=INTERACTIVE_REQUEST_TIMEOUT,
+                session=self.api.session,
+                vendor=DIAGRAL_VENDOR,
+            ) as account_api:
+                systems = await account_api.get_systems()
+        except AuthenticationError as account_err:
+            # The password is refused too: only the user can fix it
+            clear_auth_failures(self.hass, self.config_entry.entry_id)
+            raise ConfigEntryAuthFailed(
+                "Diagral refused the stored account"
+            ) from account_err
+        except DiagralAPIError:
+            pass
+        else:
+            if (
+                stored_key_is_listed(
+                    systems,
+                    self.config_entry.data[CONF_SERIAL_ID],
+                    self.config_entry.data[CONF_API_KEY],
+                )
+                is False
+            ):
+                # Home Assistant raises its own repair for a reauth
+                clear_auth_failures(self.hass, self.config_entry.entry_id)
+                raise ConfigEntryAuthFailed(
+                    "The stored Diagral API key is absent from the central"
+                ) from err
 
     async def _async_ping(self) -> bool:
         """Tell whether the cloud answers at all, whatever the credentials."""

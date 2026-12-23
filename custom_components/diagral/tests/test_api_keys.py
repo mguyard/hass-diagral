@@ -5,11 +5,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from custom_components.diagral.api_keys import (
+    AccessLostError,
     ClockOffsetError,
     async_delete_api_keys,
     async_list_api_keys,
     async_renew_api_key,
     mask_api_key,
+    renewal_form_errors,
 )
 from custom_components.diagral.const import (
     CONF_API_KEY,
@@ -20,6 +22,7 @@ from custom_components.diagral.const import (
 from pydiagral.exceptions import (
     APIKeyCreationError,
     APIValidationError,
+    AuthenticationError,
     DiagralAPIError,
     PinCodeError,
 )
@@ -282,26 +285,77 @@ class TestDeleteApiKeys:
         api.delete_apikey.assert_not_called()
 
 
-class TestRenewWithAFarClock:
-    """A refused check of the new key is blamed on the clock when it is far."""
+CLOCK_REFUSED = AuthenticationError(
+    "Diagral authentication error (HTTP 401): Timestamp is too old or invalid",
+    status_code=401,
+    detail="Timestamp is too old or invalid",
+)
+ACCESS_LOST = AuthenticationError(
+    "Diagral authentication error (HTTP 401): Invalid API key for this system",
+    status_code=401,
+    detail="Invalid API key for this system",
+)
 
-    async def test_far_clock_is_named_instead_of_the_pin(self):
-        """Pydiagral says PIN; the measured offset says clock."""
+
+class TestRenewRefusedWithAReason:
+    """Diagral's reason for refusing the new key says what to fix."""
+
+    @pytest.mark.parametrize(
+        ("offset", "shown"),
+        [(-42.0, -42.0), (1.0, None), (None, None)],
+        ids=["far-clock", "close-clock", "unmeasured"],
+    )
+    async def test_refused_time_names_the_clock(self, offset, shown):
+        """The offset is shown only when it is large enough to explain it."""
         hass, entry, api_cls, api = make_setup()
-        hass.manager.try_connection.side_effect = PinCodeError("x", status_code=401)
-        api.clock_offset = -42.0
+        hass.manager.try_connection.side_effect = CLOCK_REFUSED
+        api.clock_offset = offset
 
         with pytest.raises(ClockOffsetError) as raised:
             await renew(hass, entry, api_cls)
 
-        assert raised.value.offset == -42.0
+        assert raised.value.offset == shown
         hass.manager.update_entry.assert_not_called()
 
-    async def test_close_clock_keeps_the_pin_error(self):
-        """Within the threshold, the PIN stays the explanation."""
+    async def test_lost_access_is_named(self):
+        """A renewal cannot restore the account's access to the central."""
+        hass, entry, api_cls, _ = make_setup()
+        hass.manager.try_connection.side_effect = ACCESS_LOST
+
+        with pytest.raises(AccessLostError):
+            await renew(hass, entry, api_cls)
+
+        hass.manager.update_entry.assert_not_called()
+
+    async def test_refused_pin_stays_the_pin_whatever_the_clock(self):
+        """Diagral names the PIN itself: the clock is not guessed any more."""
         hass, entry, api_cls, api = make_setup()
-        hass.manager.try_connection.side_effect = PinCodeError("x", status_code=401)
-        api.clock_offset = 1.0
+        hass.manager.try_connection.side_effect = PinCodeError(
+            "x", status_code=401, detail="Invalid PIN code"
+        )
+        api.clock_offset = -42.0
 
         with pytest.raises(PinCodeError):
             await renew(hass, entry, api_cls)
+
+
+class TestRenewalFormErrors:
+    """The error and placeholder a form shows for a refused renewal."""
+
+    @pytest.mark.parametrize(
+        ("err", "errors", "placeholders"),
+        [
+            (
+                ClockOffsetError(-42.0),
+                {"base": "clock_offset"},
+                {"clock_offset": "-42 s"},
+            ),
+            (ClockOffsetError(None), {"base": "clock_refused"}, {}),
+            (AccessLostError(), {"base": "access_lost"}, {}),
+            (ValueError(), {}, {}),
+        ],
+        ids=["measured-clock", "refused-clock", "access-lost", "other"],
+    )
+    def test_errors(self, err, errors, placeholders):
+        """Each known refusal has its own message."""
+        assert renewal_form_errors(err) == (errors, placeholders)

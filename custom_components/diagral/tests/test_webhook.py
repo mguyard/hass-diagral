@@ -220,6 +220,39 @@ class TestHandleWebhook:
         hass.bus.async_fire.assert_not_called()
 
 
+VERIFICATION = {"event": "webhook.verification", "transmitter_id": "FACADE00C0FFEE"}
+
+
+class TestVerificationCall:
+    """Diagral calls the URL before saving a subscription: it is answered at once."""
+
+    @pytest.mark.parametrize(
+        "webhook_id", [WEBHOOK_ID, "id-of-an-entry-still-setting-up"]
+    )
+    async def test_answered_without_entry_record_or_event(self, caplog, webhook_id):
+        """Even before the entry is loaded: no error, nothing listed or fired."""
+        hass, loaded = make_hass_with_entries()
+
+        result = await handle_webhook(hass, webhook_id, make_request(VERIFICATION))
+
+        assert result is None
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not loaded.runtime_data.recent_webhooks
+        hass.config_entries.async_loaded_entries.assert_not_called()
+        hass.bus.async_fire.assert_not_called()
+        loaded.runtime_data.coordinator.async_request_refresh.assert_not_awaited()
+
+    async def test_unreadable_body_is_still_listed(self):
+        """Only the verification skips the record: bad JSON stays visible."""
+        hass, loaded = make_hass_with_entries()
+        request = MagicMock()
+        request.json = AsyncMock(side_effect=ValueError("Expecting value"))
+
+        await handle_webhook(hass, WEBHOOK_ID, request)
+
+        assert loaded.runtime_data.recent_webhooks[-1]["reason"] == "invalid_json"
+
+
 # A production STATUS notification, serial and user name anonymised: no
 # `detail`, an `alarm_family` the model does not know, a group code instead
 # of an index, and eight fractional digits in `date_time`.

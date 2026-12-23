@@ -10,6 +10,7 @@ from typing import Any
 
 from pydiagral import DiagralAPIError
 from pydiagral.api import DiagralAPI
+from pydiagral.constants import SERIAL_ID_PATTERN
 from pydiagral.exceptions import (
     AuthenticationError,
     ClientError,
@@ -43,13 +44,14 @@ from homeassistant.helpers.selector import (
 
 from . import DiagralConfigEntry
 from .api_keys import (
+    AccessLostError,
     ClockOffsetError,
     async_delete_api_keys,
     async_list_api_keys,
     async_renew_api_key,
     mask_api_key,
+    renewal_form_errors,
 )
-from .auth_failures import format_clock_offset
 from .const import (
     ALARMPANEL_CODE_MIN_LENGTH,
     BRAND,
@@ -62,6 +64,8 @@ from .const import (
     CONF_SERIAL_ID,
     CONFIG_MINOR_VERSION,
     CONFIG_VERSION,
+    DETAIL_ACCESS_LOST,
+    DETAIL_CLOCK_REFUSED,
     DIAGRAL_VENDOR,
     DOMAIN,
     INTERACTIVE_REQUEST_TIMEOUT,
@@ -89,6 +93,14 @@ def is_valid_pin(pin: str) -> bool:
     The pin code must be a string of digits and must be greater than or equal to 0.
     """
     return isinstance(pin, str) and pin.isdigit() and int(pin) >= 0
+
+
+def normalize_serial(serial_id: str) -> str | None:
+    """Return the serial as Diagral expects it, or None when it cannot be one."""
+    serial_id = serial_id.strip()
+    if not re.fullmatch(SERIAL_ID_PATTERN, serial_id):
+        return None
+    return serial_id.upper()
 
 
 def is_valid_alarmpanel_code(code: int) -> bool:
@@ -151,6 +163,10 @@ async def validate_account(
             raise InvalidPin from error
         except AuthenticationError as error:
             _LOGGER.error("Error during validation: %s", str(error))
+            if error.detail == DETAIL_CLOCK_REFUSED:
+                raise ClockRefused from error
+            if error.detail == DETAIL_ACCESS_LOST:
+                raise AccessLost from error
             raise InvalidAuth from error
         except (
             ConfigurationError,
@@ -329,9 +345,13 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            errors = await self._async_check_central(
-                user_input[CONF_SERIAL_ID], user_input[CONF_PIN_CODE]
-            )
+            serial_id = normalize_serial(user_input[CONF_SERIAL_ID])
+            if serial_id is None:
+                errors = {CONF_SERIAL_ID: "invalid_serial"}
+            else:
+                errors = await self._async_check_central(
+                    serial_id, user_input[CONF_PIN_CODE]
+                )
             if not errors:
                 return await self.async_step_options()
 
@@ -374,10 +394,8 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         except CannotConnect:
             return {"base": "cannot_connect"}
-        except InvalidPin:
-            return {CONF_PIN_CODE: "pin_refused"}
-        except InvalidAuth:
-            return {"base": "invalid_auth"}
+        except InvalidAuth as err:
+            return auth_form_errors(err)
         except Exception:
             _LOGGER.exception("Unexpected exception")
             return {"base": "unknown"}
@@ -452,8 +470,9 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
                     )
                 except CannotConnect:
                     errors["base"] = "cannot_connect"
-                except InvalidAuth:
-                    errors["base"] = "invalid_auth"
+                except InvalidAuth as err:
+                    # This step has no PIN field to show the error under
+                    errors = auth_form_errors(err, pin_field="base")
                 except Exception:
                     _LOGGER.exception("Unexpected exception")
                     errors["base"] = "unknown"
@@ -575,6 +594,12 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
                                 ) as saved_api:
                                     await saved_api.get_configuration()
                                     await saved_api.get_system_status()
+                            except PinCodeError:
+                                errors[CONF_PIN_CODE] = "reauth_pin_refused"
+                            except AuthenticationError as err:
+                                errors = refusal_form_errors(err) or {
+                                    "base": "key_still_listed"
+                                }
                             except DiagralAPIError:
                                 errors["base"] = "key_still_listed"
                             else:
@@ -600,8 +625,10 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
                                 )
             except PinCodeError:
                 errors[CONF_PIN_CODE] = "reauth_pin_refused"
-            except AuthenticationError:
-                errors[CONF_PASSWORD] = "reauth_invalid_auth"
+            except AuthenticationError as err:
+                errors = refusal_form_errors(err) or {
+                    CONF_PASSWORD: "reauth_invalid_auth"
+                }
             except DiagralAPIError:
                 errors["base"] = "cannot_connect"
 
@@ -642,9 +669,8 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
             )
             try:
                 await async_renew_api_key(self.hass, config_entry)
-            except ClockOffsetError as err:
-                errors["base"] = "clock_offset"
-                placeholders["clock_offset"] = format_clock_offset(err.offset)
+            except (ClockOffsetError, AccessLostError) as err:
+                errors, placeholders = renewal_form_errors(err)
             except PinCodeError:
                 errors["base"] = "renew_pin_refused"
             except AuthenticationError:
@@ -799,10 +825,8 @@ class DiagralConfigFlow(ConfigFlow, domain=DOMAIN):
                     )
                 except CannotConnect:
                     errors["base"] = "cannot_connect"
-                except InvalidPin:
-                    errors[CONF_PIN_CODE] = "pin_refused"
-                except InvalidAuth:
-                    errors["base"] = "invalid_auth"
+                except InvalidAuth as err:
+                    errors = auth_form_errors(err)
                 except Exception:
                     _LOGGER.exception("Unexpected exception")
                     errors["base"] = "unknown"
@@ -963,3 +987,33 @@ class InvalidAuth(HomeAssistantError):
 
 class InvalidPin(InvalidAuth):
     """Error to indicate the account was accepted but the central refused the PIN."""
+
+
+class ClockRefused(InvalidAuth):
+    """Diagral refused the request time: the host clock is wrong."""
+
+
+class AccessLost(InvalidAuth):
+    """The account no longer has access to the central."""
+
+
+def refusal_form_errors(err: AuthenticationError) -> dict[str, str]:
+    """Return the form error for a reason Diagral gave with a 401, if any."""
+    if err.detail == DETAIL_CLOCK_REFUSED:
+        return {"base": "clock_refused"}
+    if err.detail == DETAIL_ACCESS_LOST:
+        return {"base": "access_lost"}
+    return {}
+
+
+def auth_form_errors(
+    err: InvalidAuth, pin_field: str = CONF_PIN_CODE
+) -> dict[str, str]:
+    """Return the form error that says why Diagral refused the credentials."""
+    if isinstance(err, InvalidPin):
+        return {pin_field: "pin_refused"}
+    if isinstance(err, ClockRefused):
+        return {"base": "clock_refused"}
+    if isinstance(err, AccessLost):
+        return {"base": "access_lost"}
+    return {"base": "invalid_auth"}
