@@ -1,3 +1,22 @@
+# [1.4.0-beta.3](https://github.com/mguyard/hass-diagral/compare/v1.4.0-beta.2...v1.4.0-beta.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **config_flow:** 🐛 Restore missing Diagral API keys (by @Mins95) ([2b2377f](https://github.com/mguyard/hass-diagral/commit/2b2377f2920d4d8dce26b1f38b2b008f78310f92))
+* **repairs:** 🐛 Raise the lasting-401 repair on the third poll ([30d76f5](https://github.com/mguyard/hass-diagral/commit/30d76f58de937473f717f2abb0d7a5cf8f0972b7))
+* **translations:** 🐛 Translate the successful reauth abort ([b92269c](https://github.com/mguyard/hass-diagral/commit/b92269c16fb91967c9e9efff766ae2a5d763f363))
+* **translations:** 🐛 Word deleted key counts right for a single key ([49d3bf8](https://github.com/mguyard/hass-diagral/commit/49d3bf833a72d826511b535ac922d12eb34365c7))
+
+
+### Features
+
+* **config_flow:** ✨ Delete unused API keys from Reconfigure ([60a8645](https://github.com/mguyard/hass-diagral/commit/60a864518478e4f1e721cbbbaa33b7851c1ac767))
+* **config_flow:** ✨ Renew the API key from Reconfigure ([8586533](https://github.com/mguyard/hass-diagral/commit/858653306509fbeccffc868442fc2ec2c95545dd))
+* **config_flow:** ✨ Take a new password and PIN in the reauth ([de1ef6b](https://github.com/mguyard/hass-diagral/commit/de1ef6b19cdf334b869b280e99b115764dfc90f2))
+* **repairs:** ✨ Name a wrong host clock as the cause of a 401 ([8c6f0a7](https://github.com/mguyard/hass-diagral/commit/8c6f0a7a9f9d70032c37e2c97789091af08d86da))
+* **repairs:** ✨ Offer a key renewal when Diagral keeps refusing it ([da000ef](https://github.com/mguyard/hass-diagral/commit/da000efc134576fe41e9c1a231a0d91d3a00e8fa))
+
 # [1.4.0-beta.2](https://github.com/mguyard/hass-diagral/compare/v1.4.0-beta.1...v1.4.0-beta.2) (2026-10-31)
 
 
