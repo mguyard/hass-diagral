@@ -47,6 +47,8 @@ coordinator.data["system_status"]   # SystemStatus (status, activated_groups)
 coordinator.data["anomalies"]       # Anomalies, or a falsy value when there are none
 ```
 
+`get_anomalies` runs under its own `ANOMALIES_READ_TIMEOUT`. A transient failure of it alone does not fail the update: `anomalies` is None, `coordinator.anomalies_available` is False, and only the anomalies sensor becomes unavailable (diagnostics count `null`). A refusal (4xx) still fails the update.
+
 `DiagralAPIError` becomes `UpdateFailed`. After each successful poll the device registry `sw_version` is updated if the central's firmware changed.
 
 ### 2.3 Webhook registration (`__init__.py`)
@@ -54,7 +56,7 @@ coordinator.data["anomalies"]       # Anomalies, or a falsy value when there are
 - The webhook id is kept in `entry.data[CONF_WEBHOOK_ID]` (redacted in diagnostics), so the URL survives restarts and a subscription already pointing to it is not rewritten. A new id is generated only for an entry that has none.
 - The URL comes from `get_url(require_ssl=True, allow_internal=False, allow_cloud=True, prefer_external=True)` (`_async_webhook_url`).
 - **Failures raise `WebhookUnavailable(reason)`**, never return `None` silently: `webhook_no_url` (no external HTTPS URL, or no active Nabu Casa subscription) or `webhook_registration_failed` (a Diagral or cloud error). At setup, `report_webhook_unavailable` turns it into a repair issue of that key and setup continues, polling only; the `register_webhook` action turns it into a translated `HomeAssistantError`.
-- The local handler is registered **before** the subscription, so no event is lost once Diagral points here, and removed again if the subscription fails or is left to another installation.
+- The local handler is registered **before** the subscription, so no event is lost once Diagral points here, and removed again if the subscription fails or is left to another installation — except on a transient Diagral failure when the entry's stored webhook id and URL hash prove Diagral may still send to this URL: the receiver is then kept, `WebhookUnavailable.webhook_id` carries its id into `runtime_data`, and the repair is still raised.
 - If it ends with `HA_CLOUD_DOMAIN` (`.nabu.casa`) and a Nabu Casa subscription is active, a **cloudhook** is created; otherwise the URL is `<external_url>/api/webhook/<webhook_id>`.
 - **Ownership.** Each entry stores `webhook_url_hash` in `entry.data`: the SHA-256 of the URL it registered (never the URL, which carries the secret webhook id). The central's subscription is "ours" when its URL hashes to that value; an entry without a stored hash (set up before ownership was tracked) falls back once to comparing scheme and host.
 - `api.get_webhook()` → no subscription: **register** one. Our subscription: **update** it. Someone else's: leave it untouched, log a warning with the host only, and raise the fixable repair issue `webhook_owned_elsewhere_<entry_id>` (severity ERROR: intrusion alerts only arrive by webhook). `take_over=True` — passed by the repair's fix flow (`repairs.py`) and by the `register_webhook` action — updates a foreign subscription anyway.

@@ -45,13 +45,15 @@ The webhook address stays the same across restarts: the subscription is only upd
 
 ## Registration failure
 
-If the webhook cannot be registered when the integration starts, the integration still starts and the alarm state keeps being refreshed every `5 minutes`. Intrusion alerts (the `triggered` state) and `DIAGRAL_EVENT` events cannot arrive, though, so a repair appears in **Settings > System > Repairs**:
+If the webhook cannot be registered when the integration starts, the integration still starts and the alarm state keeps being refreshed every `5 minutes`. Intrusion alerts (the `triggered` state) and `DIAGRAL_EVENT` events may not arrive, though, so a repair appears in **Settings > System > Repairs**:
 
 | Repair | Cause | What to do |
 | --- | --- | --- |
 | **Diagral or Home Assistant Cloud did not answer** | Usually a temporary outage | Open the repair and confirm to try again, or reload the integration |
 | **No address for the webhook** | Home Assistant has neither an external URL starting with `https://` nor an active Home Assistant Cloud subscription | Set one of them up as described in [Home Assistant URL](/integration/webhook#home-assistant-url), then reload the integration |
 | **Diagral refused the webhook address** | Diagral calls the address before saving it, and the call failed: the repair quotes Diagral's reason, such as `Webhook endpoint did not answer within 3 s` | The address must be HTTPS, reachable from the internet, and answer within 3 seconds without redirect. Check the external URL of Home Assistant or use Home Assistant Cloud, then open the repair and confirm to try again |
+
+When Diagral only fails for a moment and the webhook address has not changed since this Home Assistant last registered it, Home Assistant keeps listening on it: Diagral may still send events there, and they are received. The repair stays until a registration succeeds.
 
 Home Assistant answers Diagral's check call by itself: it appears neither in the logs as an event nor in the diagnostics.
 

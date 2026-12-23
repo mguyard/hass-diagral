@@ -58,7 +58,7 @@ Home Assistant adds its own sections (`home_assistant`, `custom_components`, `in
 | --- | --- |
 | `info` | The configuration entry, with every credential and identifier replaced by `**REDACTED**` |
 | `health` | Whether the Diagral cloud answers, the webhook state, the repairs, the API keys and the data Diagral sent unexpectedly |
-| `alarm` | The alarm state and how many groups, devices and anomalies it has — counts only, no names |
+| `alarm` | The alarm state and how many groups, devices and anomalies it has — counts only, no names. `anomalies` is `null` when Diagral did not give them at the last update |
 | `system` | The hardware: device type, firmware, mode and capabilities. Never the IP address |
 | `automatisms` | The automatisms, by canal and mode, never their names |
 | `api_shape` | The structure of the last answers of the Diagral cloud, without the values you typed |
