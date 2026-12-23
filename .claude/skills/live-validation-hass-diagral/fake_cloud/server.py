@@ -172,6 +172,8 @@ class System:
         self.exit_delay = 0.0
         self.groups_listed_during_delay = True
         self.arming: asyncio.Task | None = None
+        # Whether the central itself reaches the cloud: /_control/connection
+        self.connected = True
 
     @property
     def group_indexes(self) -> list[int]:
@@ -184,6 +186,7 @@ class System:
         return {
             "serial": self.serial,
             "status": self.status_payload(),
+            "connected": self.connected,
             "api_keys": [key[:7] + "…" for key in self.api_keys],
             "anomalies": self.anomalies,
             "webhook": self.webhook,
@@ -367,10 +370,28 @@ async def get_system_details(request: web.Request) -> web.Response:
     )
 
 
+def _offline(system: System) -> web.Response:
+    """Answer as Diagral does once it knows the central is offline."""
+    return _error(
+        500,
+        "could not establish connection to system SOAP fault occurred: "
+        f"The TTV {system.serial} was not found",
+    )
+
+
+async def get_connection_state(request: web.Request) -> web.Response:
+    system = request.app[CLOUD].system(request.match_info["serial"])
+    if denied := _require_apikey(request, system):
+        return denied
+    return web.json_response({"connected": system.connected})
+
+
 async def get_status(request: web.Request) -> web.Response:
     system = request.app[CLOUD].system(request.match_info["serial"])
     if denied := _require_apikey(request, system, pin=True):
         return denied
+    if not system.connected:
+        return _offline(system)
     return web.json_response(system.status_payload())
 
 
@@ -378,6 +399,8 @@ async def system_action(request: web.Request) -> web.Response:
     system = request.app[CLOUD].system(request.match_info["serial"])
     if denied := _require_apikey(request, system, pin=True):
         return denied
+    if not system.connected:
+        return _offline(system)
     action = request.match_info["action"]
     if system.arming is not None:
         system.arming.cancel()
@@ -523,6 +546,15 @@ async def control_clock(request: web.Request) -> web.Response:
     data = await request.json()
     request.app[CLOUD].clock_skew = float(data.get("skew", 0))
     return web.json_response({"skew": request.app[CLOUD].clock_skew})
+
+
+async def control_connection(request: web.Request) -> web.Response:
+    data = await request.json()
+    system = _target(request, data)
+    if isinstance(system, web.Response):
+        return system
+    system.connected = bool(data["connected"])
+    return web.json_response({"connected": system.connected})
 
 
 async def control_status(request: web.Request) -> web.Response:
@@ -690,6 +722,9 @@ def build_app() -> web.Application:
             web.get(f"/v1/systems/{serial}", get_system_details),
             web.get(f"/v1/systems/{serial}/configurations", get_configuration),
             web.get(f"/v1/systems/{serial}/status", get_status),
+            web.get(
+                f"/v1/systems/{serial}/connection_state", get_connection_state
+            ),
             web.post(
                 f"/v1/systems/{serial}/{{action:start|stop|presence|activate_group|disable_group}}",
                 system_action,
@@ -700,6 +735,7 @@ def build_app() -> web.Application:
             web.get("/_control/state", control_state),
             web.post("/_control/reset", control_reset),
             web.post("/_control/status", control_status),
+            web.post("/_control/connection", control_connection),
             web.post("/_control/anomalies", control_anomalies),
             web.post("/_control/rudes", control_rudes),
             web.post("/_control/notify", control_notify),

@@ -14,7 +14,7 @@ target:
 ```
 
 <Info>
-Arm Group(s), Disarm Group(s) and the alarm panel's own arm and disarm actions fail with an error when the code is wrong, when Diagral refuses the command, or when Diagral does not answer in time and the alarm state does not show the change. When the alarm is busy, for example during a video capture, Diagral does not run the command and the error asks to try again in a moment. When Diagral refuses the stored Master (PIN) code, the command is not run either and Home Assistant asks for [re-authentication](/integration/setup#re-authentication). A failed action stops the automation that called it. A command is never sent twice: check the alarm state before retrying.
+Arm Group(s), Disarm Group(s) and the alarm panel's own arm and disarm actions fail with an error when the code is wrong, when Diagral refuses the command, or when Diagral does not answer in time and the alarm state does not show the change. When the alarm is busy, for example during a video capture, Diagral does not run the command and the error asks to try again in a moment. When the central is not connected to Diagral, the command is not run either, and the error says so. When Diagral refuses the stored Master (PIN) code, the command is not run either and Home Assistant asks for [re-authentication](/integration/setup#re-authentication). A failed action stops the automation that called it. A command is never sent twice: check the alarm state before retrying.
 </Info>
 
 ## Arm Group(s)

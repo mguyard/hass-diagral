@@ -20,6 +20,7 @@ The Diagral integration operates in Hub Mode, meaning that all configurations wi
 | Last webhook              | Diagnostic sensor with the time of the last Diagral event received (disabled by default)   |
 | Diagral cloud             | Diagnostic binary sensor, connected while the Diagral cloud answers the polling            |
 | Diagral cloud reachable   | Diagnostic binary sensor, connected while the Diagral cloud answers a ping, which needs no credentials: disconnected means a Diagral outage, while `Diagral cloud` alone disconnected points at the API key or PIN |
+| Central connection        | Diagnostic binary sensor, connected while Diagral reports your alarm central connected to its cloud: disconnected while the cloud answers means the central lost its power or its Internet connection |
 
 <Info>
 All entities are refreshed every `5 minutes` (fixed) or upon receiving a [Webhook](/integration/webhook) from the Diagral Cloud.
@@ -173,3 +174,11 @@ The time of the last Diagral event received, whatever its type. Disabled by defa
 ## Diagral cloud - Details
 
 Connected while the last refresh from the Diagral cloud succeeded. When Diagral does not answer, after the retries described above, the other entities become unavailable while this one switches to disconnected. Use it in an automation to be warned of a Diagral outage.
+
+## Central connection - Details
+
+Connected while Diagral reports that your alarm central is connected to its cloud. Diagral is asked at every refresh, separately from the other data, so this sensor stays up to date while the other entities are unavailable.
+
+When the central loses its power or its Internet connection, Diagral notices it after about one minute: the sensor then switches to disconnected, the other entities become unavailable without waiting for retries, and alarm commands fail at once, saying the central is not connected. Once the central is reconnected, Diagral sees it within about 30 seconds, and the sensor follows at the next refresh. The state is unknown when Diagral did not answer the question.
+
+Use it in an automation to be warned when your central goes offline, for example after a power cut.

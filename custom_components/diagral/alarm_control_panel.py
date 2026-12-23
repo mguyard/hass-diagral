@@ -54,7 +54,11 @@ from .const import (
     WEBHOOK_STATUS_OF_ISSUE,
     WEBHOOK_UNREGISTERED,
 )
-from .coordinator import DiagralDataUpdateCoordinator, is_transient_error
+from .coordinator import (
+    DiagralDataUpdateCoordinator,
+    is_central_offline,
+    is_transient_error,
+)
 from .entity import DiagralEntity
 from .models import DiagralConfigData
 
@@ -291,6 +295,10 @@ class DiagralAlarmControlPanel(DiagralEntity, AlarmControlPanelEntity):
                 translation_domain=DOMAIN, translation_key="pin_refused"
             ) from err
         except (DiagralAPIError, TimeoutError) as err:
+            if is_central_offline(err):
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="central_offline"
+                ) from err
             if not is_transient_error(err):
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="command_failed"

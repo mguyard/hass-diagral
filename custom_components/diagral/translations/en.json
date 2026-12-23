@@ -151,6 +151,9 @@
             },
             "cloud_reachable": {
                 "name": "Diagral cloud reachable"
+            },
+            "central_connection": {
+                "name": "Central connection"
             }
         },
         "alarm_control_panel": {
@@ -359,6 +362,9 @@
         },
         "webhook_unregistration_failed": {
             "message": "The Diagral webhook subscription could not be read or deleted. Check the logs, then try again."
+        },
+        "central_offline": {
+            "message": "The alarm central is not connected to the Diagral cloud, so the command was not run. Check its power supply and Internet connection, then try again."
         },
         "system_busy": {
             "message": "The alarm is busy (a video capture or another command is running). Diagral did not run the command: try again in a moment."

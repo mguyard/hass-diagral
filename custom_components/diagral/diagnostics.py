@@ -96,6 +96,7 @@ async def async_get_config_entry_diagnostics(
                 "last_error": coordinator.last_error,
                 "ping": ping,
             },
+            "central": {"connected": coordinator.central_connected},
             "webhook": {
                 "status": coordinator.webhook_status,
                 # One of Diagral's fixed reasons: never a URL or a serial

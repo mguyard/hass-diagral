@@ -151,6 +151,9 @@
             },
             "cloud_reachable": {
                 "name": "Cloud Diagral joignable"
+            },
+            "central_connection": {
+                "name": "Connexion de la centrale"
             }
         },
         "alarm_control_panel": {
@@ -359,6 +362,9 @@
         },
         "webhook_unregistration_failed": {
             "message": "L'abonnement webhook Diagral n'a pas pu être lu ou supprimé. Consultez les journaux, puis réessayez."
+        },
+        "central_offline": {
+            "message": "La centrale d'alarme n'est pas connectée au cloud Diagral : la commande n'a pas été exécutée. Vérifiez son alimentation et sa connexion Internet, puis réessayez."
         },
         "system_busy": {
             "message": "L'alarme est occupée (capture vidéo ou autre commande en cours). Diagral n'a pas exécuté la commande : réessayez dans un instant."

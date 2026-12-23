@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import sys
 
+import aiohttp
 from pydiagral import DiagralAPI
 import pydiagral.api
 from pydiagral.exceptions import AuthenticationError, DiagralAPIError
@@ -78,6 +79,29 @@ async def main(base_url: str) -> None:
         assert (await api.disable_group([1])).activated_groups == [3]
         assert (await api.disable_group([3])).status == "OFF"
         print("ok  start / presence / stop / activate_group / disable_group")
+
+        assert (await api.get_connection_state()).connected is True
+        async with aiohttp.ClientSession() as control:
+            await control.post(
+                f"{base_url}/_control/connection", json={"connected": False}
+            )
+            try:
+                assert (await api.get_connection_state()).connected is False
+                for call in (api.get_system_status, api.start_system):
+                    try:
+                        await call()
+                    except DiagralAPIError as err:
+                        assert err.status_code == 500, err
+                        assert err.detail == "could not establish connection to system"
+                    else:
+                        raise AssertionError(f"{call.__name__} answered offline")
+                await api.get_configuration()
+            finally:
+                await control.post(
+                    f"{base_url}/_control/connection", json={"connected": True}
+                )
+        assert (await api.get_connection_state()).connected is True
+        print("ok  get_connection_state, offline central refuses status and commands")
 
         try:
             await api.get_webhook()
