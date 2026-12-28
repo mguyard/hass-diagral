@@ -18,8 +18,10 @@ The Diagral integration operates in Hub Mode, meaning that all configurations wi
 | Active Groups             | Sensor displaying the number of active groups in state and details per group in attributes |
 | Webhook                   | Diagnostic sensor showing whether Diagral events can reach Home Assistant                  |
 | Last webhook              | Diagnostic sensor with the time of the last Diagral event received (disabled by default)   |
+| Last update               | Diagnostic sensor with the time of the last valid data read from the Diagral cloud (disabled by default) |
 | Diagral cloud             | Diagnostic binary sensor, connected while the Diagral cloud answers the polling            |
 | Diagral cloud reachable   | Diagnostic binary sensor, connected while the Diagral cloud answers a ping, which needs no credentials: disconnected means a Diagral outage, while `Diagral cloud` alone disconnected points at the API key or PIN |
+| Central connection        | Diagnostic binary sensor, connected while Diagral reports your alarm central connected to its cloud: disconnected while the cloud answers means the central lost its power or its Internet connection |
 
 <Info>
 All entities are refreshed every `5 minutes` (fixed) or upon receiving a [Webhook](/integration/webhook) from the Diagral Cloud.
@@ -98,6 +100,8 @@ fault_count: 5 # [!code highlight]
 
 The sensor state counts the devices with an anomaly. The `fault_count` attribute counts every fault across all devices, so one device with two faults contributes `1` to the state and `2` to `fault_count`. With no anomaly, `fault_count` is `0`.
 
+When Diagral does not answer the anomaly request, the sensor becomes unavailable rather than showing `0`, so a fault is never hidden. The alarm panel and the other entities keep their state, and the next update reads the anomalies again.
+
 All anomalies are under the `anomalies` key. The first level (`sensors` and `central` in this example) is the type of element with anomalies: `sensors`, `badges`, `sirens`, `cameras`, `commands`, `transceivers`, `transmitters` or `central`.
 
 Each anomaly can have several attributes:
@@ -170,6 +174,18 @@ Use it in an automation to be warned when the state is not `connected`.
 
 The time of the last Diagral event received, whatever its type. Disabled by default: enable it in the entity settings. A Diagral system that is rarely armed or disarmed sends few events, so a long silence is not an error by itself.
 
+## Last update - Details
+
+The time Home Assistant last read valid data from the Diagral cloud, at a scheduled refresh or after a webhook. It advances at each valid read, even when the alarm state did not change, so it tells a state just read apart from one kept from an earlier read. When a refresh fails, or Diagral answers with unusable data, it keeps the time of the previous valid read and stays available. Disabled by default: enable it in the entity settings.
+
 ## Diagral cloud - Details
 
 Connected while the last refresh from the Diagral cloud succeeded. When Diagral does not answer, after the retries described above, the other entities become unavailable while this one switches to disconnected. Use it in an automation to be warned of a Diagral outage.
+
+## Central connection - Details
+
+Connected while Diagral reports that your alarm central is connected to its cloud. Diagral is asked at every refresh, separately from the other data, so this sensor stays up to date while the other entities are unavailable.
+
+When the central loses its power or its Internet connection, Diagral notices it after about one minute: the sensor then switches to disconnected, the other entities become unavailable without waiting for retries, and alarm commands fail at once, saying the central is not connected. Once the central is reconnected, Diagral sees it within about 30 seconds, and the sensor follows at the next refresh. The state is unknown when Diagral did not answer the question.
+
+Use it in an automation to be warned when your central goes offline, for example after a power cut.

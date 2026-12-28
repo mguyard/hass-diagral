@@ -12,9 +12,11 @@ import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from custom_components.diagral.api_keys import ClockOffsetError
+from custom_components.diagral.api_keys import AccessLostError, ClockOffsetError
 from custom_components.diagral.config_flow import (
+    AccessLost,
     CannotConnect,
+    ClockRefused,
     DiagralConfigFlow,
     DiagralOptionsFlow,
     InvalidAuth,
@@ -23,6 +25,7 @@ from custom_components.diagral.config_flow import (
     is_valid_email,
     is_valid_pin,
     list_serials,
+    normalize_serial,
     validate_account,
 )
 from custom_components.diagral.const import (
@@ -42,6 +45,7 @@ from custom_components.diagral.models import AccountInfoData
 from pydiagral.exceptions import (
     AuthenticationError,
     ClientError,
+    ConfigurationError,
     DiagralAPIError,
     PinCodeError,
     ServerError,
@@ -337,7 +341,7 @@ class TestValidateAccount:
 
     @pytest.mark.parametrize(
         ("alarm_name", "expected_title"),
-        [("Home", "Home (FAKECENTRAL01)"), (None, "Diagral (FAKECENTRAL01)")],
+        [("Home", "Home (FACADE00C0FFEE)"), (None, "Diagral (FACADE00C0FFEE)")],
         ids=["named", "unnamed"],
     )
     async def test_title_names_the_alarm(self, alarm_name, expected_title):
@@ -360,8 +364,8 @@ class TestConfigFlowLogs:
         """Return a config flow bound to a mocked Home Assistant."""
         flow = DiagralConfigFlow()
         flow.hass = MagicMock()
-        flow.serialid = "FAKECENTRAL01"
-        flow.serials = ["FAKECENTRAL01"]
+        flow.serialid = "FACADE00C0FFEE"
+        flow.serials = ["FACADE00C0FFEE"]
         flow.async_set_unique_id = AsyncMock()
         flow._abort_if_unique_id_configured = MagicMock()
         flow._async_current_entries = MagicMock(return_value=[])
@@ -374,7 +378,7 @@ class TestConfigFlowLogs:
         with (
             patch(
                 "custom_components.diagral.config_flow.list_serials",
-                AsyncMock(return_value=["FAKECENTRAL01"]),
+                AsyncMock(return_value=["FACADE00C0FFEE"]),
             ),
             patch.object(flow, "async_step_central", AsyncMock()),
         ):
@@ -394,7 +398,7 @@ class TestConfigFlowLogs:
             ),
         ):
             await flow.async_step_central(
-                {CONF_SERIAL_ID: "FAKECENTRAL01", CONF_PIN_CODE: "97531"}
+                {CONF_SERIAL_ID: "FACADE00C0FFEE", CONF_PIN_CODE: "97531"}
             )
         assert "97531" not in caplog.text
 
@@ -404,7 +408,7 @@ class TestConfigFlowLogs:
         flow = self.make_flow()
         flow.context = {"entry_id": "entry"}
         flow.hass.config_entries.async_get_entry.return_value.data = {
-            "serial_id": "FAKECENTRAL01",
+            "serial_id": "FACADE00C0FFEE",
             CONF_USERNAME: "user@example.com",
             CONF_PASSWORD: "old",
             CONF_PIN_CODE: "1111",
@@ -445,7 +449,7 @@ class TestConfigFlowLogs:
 ACCOUNT = AccountInfoData(
     username="user@example.com",
     password="secret",
-    serial_id="FAKECENTRAL01",
+    serial_id="FACADE00C0FFEE",
     pin_code="1234",
 )
 
@@ -461,6 +465,22 @@ class TestValidateAccountErrors:
             (ServerError("Diagral service error (HTTP 503)"), CannotConnect),
             (ClientError("Diagral request timed out"), CannotConnect),
             (DiagralAPIError("Diagral API error (HTTP 400)"), CannotConnect),
+            (
+                AuthenticationError(
+                    "x", status_code=401, detail="Timestamp is too old or invalid"
+                ),
+                ClockRefused,
+            ),
+            (
+                AuthenticationError(
+                    "x", status_code=401, detail="Invalid API key for this system"
+                ),
+                AccessLost,
+            ),
+            (
+                ConfigurationError("serial_id must be 14 hexadecimal characters"),
+                CannotConnect,
+            ),
         ],
         ids=[
             "refused-login",
@@ -468,6 +488,9 @@ class TestValidateAccountErrors:
             "server-error",
             "network-error",
             "other-api-error",
+            "clock-refused",
+            "access-lost",
+            "malformed-value",
         ],
     )
     async def test_error_is_classified(self, error, expected):
@@ -511,6 +534,37 @@ class TestFlowErrorMessages:
     """Each step shows a translated error, never the exception text."""
 
     @pytest.mark.parametrize(
+        ("step", "raised", "errors"),
+        [
+            ("central", InvalidPin, {CONF_PIN_CODE: "pin_refused"}),
+            ("options", InvalidPin, {"base": "pin_refused"}),
+            ("central", ClockRefused, {"base": "clock_refused"}),
+            ("reconfigure_credentials", ClockRefused, {"base": "clock_refused"}),
+            ("options", AccessLost, {"base": "access_lost"}),
+            ("reconfigure_credentials", AccessLost, {"base": "access_lost"}),
+        ],
+        ids=[
+            "pin-on-its-field",
+            "pin-without-field",
+            "clock-central",
+            "clock-reconfigure",
+            "access-options",
+            "access-reconfigure",
+        ],
+    )
+    async def test_refusal_reason_is_shown(self, step, raised, errors):
+        """Diagral's reason says what to fix, rather than "invalid credentials"."""
+        flow, user_input = make_step(step)
+
+        async def fail(*_, **__):
+            raise raised
+
+        with patch("custom_components.diagral.config_flow.validate_account", fail):
+            result = await getattr(flow, f"async_step_{step}")(user_input)
+
+        assert result["errors"] == errors
+
+    @pytest.mark.parametrize(
         "step", ["central", "serial", "options", "reconfigure_credentials"]
     )
     @pytest.mark.parametrize(
@@ -546,7 +600,7 @@ def form_fields(result: dict) -> set[str]:
 
 
 CONFIGURED_ENTRY = SimpleNamespace(
-    unique_id="FAKECENTRAL01", title="fake home (FAKECENTRAL01)"
+    unique_id="FACADE00C0FFEE", title="fake home (FACADE00C0FFEE)"
 )
 
 
@@ -574,14 +628,14 @@ class TestListSerials:
         hass = MagicMock()
         api_cls = self.make_api(
             return_value=[
-                SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=["SECRETKEY"]),
-                SimpleNamespace(serial_id="FAKECENTRAL02", api_keys=[]),
+                SimpleNamespace(serial_id="FACADE00C0FFEE", api_keys=["SECRETKEY"]),
+                SimpleNamespace(serial_id="FACADE00C0FFEF", api_keys=[]),
             ]
         )
         with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
             serials = await list_serials(hass, ACCOUNT.username, ACCOUNT.password)
 
-        assert serials == ["FAKECENTRAL01", "FAKECENTRAL02"]
+        assert serials == ["FACADE00C0FFEE", "FACADE00C0FFEF"]
         kwargs = api_cls.call_args.kwargs
         assert "serial_id" not in kwargs
         assert kwargs["vendor"] == DIAGRAL_VENDOR
@@ -613,7 +667,7 @@ class TestListSerials:
         api_cls = self.make_api(
             side_effect=[
                 ClientError("Diagral request timed out"),
-                [SimpleNamespace(serial_id="FAKECENTRAL01", api_keys=[])],
+                [SimpleNamespace(serial_id="FACADE00C0FFEE", api_keys=[])],
             ]
         )
         with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
@@ -621,7 +675,7 @@ class TestListSerials:
                 MagicMock(), ACCOUNT.username, ACCOUNT.password
             )
 
-        assert serials == ["FAKECENTRAL01"]
+        assert serials == ["FACADE00C0FFEE"]
 
     @pytest.mark.parametrize(
         ("error", "expected", "attempts"),
@@ -657,14 +711,14 @@ class TestAccountStep:
         flow._async_current_entries = MagicMock(return_value=[CONFIGURED_ENTRY])
         with patch(
             "custom_components.diagral.config_flow.list_serials",
-            AsyncMock(return_value=["FAKECENTRAL01", "FAKECENTRAL02"]),
+            AsyncMock(return_value=["FACADE00C0FFEE", "FACADE00C0FFEF"]),
         ):
             result = await flow.async_step_user(account_input())
 
         assert result["step_id"] == "central"
-        assert central_choices(result) == ["FAKECENTRAL02"]
+        assert central_choices(result) == ["FACADE00C0FFEF"]
         assert result["description_placeholders"]["configured"] == (
-            "fake home (FAKECENTRAL01)"
+            "fake home (FACADE00C0FFEE)"
         )
 
     async def test_central_step_shows_where_the_serial_is(self):
@@ -672,7 +726,7 @@ class TestAccountStep:
         flow = TestConfigFlowLogs.make_flow()
         with patch(
             "custom_components.diagral.config_flow.list_serials",
-            AsyncMock(return_value=["FAKECENTRAL01"]),
+            AsyncMock(return_value=["FACADE00C0FFEE"]),
         ):
             result = await flow.async_step_user(account_input())
 
@@ -686,7 +740,7 @@ class TestAccountStep:
         account = await flow.async_step_user()
         with patch(
             "custom_components.diagral.config_flow.list_serials",
-            AsyncMock(return_value=["FAKECENTRAL01"]),
+            AsyncMock(return_value=["FACADE00C0FFEE"]),
         ):
             central = await flow.async_step_user(account_input())
         serial = await flow.async_step_serial()
@@ -700,12 +754,12 @@ class TestAccountStep:
         flow = TestConfigFlowLogs.make_flow()
         with patch(
             "custom_components.diagral.config_flow.list_serials",
-            AsyncMock(return_value=["FAKECENTRAL01"]),
+            AsyncMock(return_value=["FACADE00C0FFEE"]),
         ):
             result = await flow.async_step_user(account_input())
 
         assert result["step_id"] == "central"
-        assert central_choices(result) == ["FAKECENTRAL01"]
+        assert central_choices(result) == ["FACADE00C0FFEE"]
         assert result["description_placeholders"]["configured"] == "-"
 
     async def test_every_central_already_set_up_aborts(self):
@@ -714,7 +768,7 @@ class TestAccountStep:
         flow._async_current_entries = MagicMock(return_value=[CONFIGURED_ENTRY])
         with patch(
             "custom_components.diagral.config_flow.list_serials",
-            AsyncMock(return_value=["FAKECENTRAL01"]),
+            AsyncMock(return_value=["FACADE00C0FFEE"]),
         ):
             result = await flow.async_step_user(account_input())
 
@@ -749,6 +803,50 @@ class TestAccountStep:
 
 class TestSerialStep:
     """The manual serial step shows where to find the serial."""
+
+    @pytest.mark.parametrize(
+        ("typed", "expected"),
+        [
+            ("FACADE00C0FFEE", "FACADE00C0FFEE"),
+            (" facade00c0ffee ", "FACADE00C0FFEE"),
+            ("FAKECENTRAL01", None),
+            ("FACADE00C0FFE", None),
+            ("FACADE00C0FFEEE", None),
+            ("", None),
+        ],
+        ids=["upper", "lower-spaced", "not-hex", "too-short", "too-long", "empty"],
+    )
+    def test_serial_is_normalized(self, typed, expected):
+        """Diagral wants 14 hexadecimal characters, upper case."""
+        assert normalize_serial(typed) == expected
+
+    async def test_malformed_serial_is_refused_before_any_call(self):
+        """No claim and no API key for a serial Diagral would refuse."""
+        flow = TestConfigFlowLogs.make_flow()
+        with patch(
+            "custom_components.diagral.config_flow.validate_account"
+        ) as validate:
+            result = await flow.async_step_serial(
+                {CONF_SERIAL_ID: "FAKECENTRAL01", CONF_PIN_CODE: "4321"}
+            )
+
+        assert result["errors"] == {CONF_SERIAL_ID: "invalid_serial"}
+        validate.assert_not_called()
+        flow.async_set_unique_id.assert_not_awaited()
+
+    async def test_lower_case_serial_is_claimed_upper_case(self):
+        """A lower-case serial cannot claim the central a second time."""
+        flow = TestConfigFlowLogs.make_flow()
+        with patch(
+            "custom_components.diagral.config_flow.validate_account", AsyncMock()
+        ) as validate:
+            await flow.async_step_serial(
+                {CONF_SERIAL_ID: "facade00c0ffee", CONF_PIN_CODE: "4321"}
+            )
+
+        flow.async_set_unique_id.assert_awaited_once_with("FACADE00C0FFEE")
+        assert validate.call_args.kwargs["account_info"].serial_id == "FACADE00C0FFEE"
+        assert flow.serialid == "FACADE00C0FFEE"
 
     async def test_guide_points_to_the_serial_section(self):
         """The link opens the docs section on the serial, under its real anchor."""
@@ -1032,6 +1130,46 @@ class TestReauthMissingApiKey:
         api.try_connection.assert_not_awaited()
         flow.hass.config_entries.async_update_entry.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("error", "form_error"),
+        [
+            (
+                PinCodeError("x", status_code=401, detail="Invalid PIN code"),
+                {CONF_PIN_CODE: "reauth_pin_refused"},
+            ),
+            (
+                AuthenticationError(
+                    "x", status_code=401, detail="Timestamp is too old or invalid"
+                ),
+                {"base": "clock_refused"},
+            ),
+            (
+                AuthenticationError(
+                    "x", status_code=401, detail="Invalid API key for this system"
+                ),
+                {"base": "access_lost"},
+            ),
+        ],
+        ids=["pin-refused", "clock-refused", "access-lost"],
+    )
+    async def test_listed_key_refused_for_a_known_reason_says_it(
+        self, error, form_error
+    ):
+        """The read that failed names what to fix, and no key is created."""
+        flow, _, api_cls, api = self.make_flow()
+        api.get_systems.return_value = [
+            SimpleNamespace(serial_id=ACCOUNT.serial_id, api_keys=["OLDAPIKEY"])
+        ]
+        signed_api = self.add_signed_client(api_cls)
+        signed_api.get_system_status.side_effect = error
+
+        with patch("custom_components.diagral.config_flow.DiagralAPI", api_cls):
+            result = await flow.async_step_reauth_confirm({})
+
+        assert result["errors"] == form_error
+        api.try_connection.assert_not_awaited()
+        flow.hass.config_entries.async_update_entry.assert_not_called()
+
     async def test_missing_central_does_not_create_a_key(self):
         """A different central on the account cannot receive this entry's renewal."""
         flow, _, api_cls, api = self.make_flow()
@@ -1086,8 +1224,26 @@ class TestReauthMissingApiKey:
                 {CONF_PASSWORD: "reauth_invalid_auth"},
             ),
             (ClientError("Cloud unavailable"), {"base": "cannot_connect"}),
+            (
+                AuthenticationError(
+                    "x", status_code=401, detail="Timestamp is too old or invalid"
+                ),
+                {"base": "clock_refused"},
+            ),
+            (
+                AuthenticationError(
+                    "x", status_code=401, detail="Invalid API key for this system"
+                ),
+                {"base": "access_lost"},
+            ),
         ],
-        ids=["pin-refused", "account-refused", "cloud-unavailable"],
+        ids=[
+            "pin-refused",
+            "account-refused",
+            "cloud-unavailable",
+            "clock-refused",
+            "access-lost",
+        ],
     )
     async def test_renewal_failure_keeps_stored_credentials(self, error, form_error):
         """Credential and cloud failures leave the existing entry untouched."""
@@ -1345,6 +1501,24 @@ class TestRenewStepClock:
 
         assert result["errors"] == {"base": "clock_offset"}
         assert result["description_placeholders"] == {"clock_offset": "+42 s"}
+
+    @pytest.mark.parametrize(
+        ("raised", "error"),
+        [(ClockOffsetError(None), "clock_refused"), (AccessLostError(), "access_lost")],
+        ids=["clock-refused", "access-lost"],
+    )
+    async def test_known_refusal_is_named(self, raised, error):
+        """No offset to show: Diagral's reason alone says what to fix."""
+        flow, _ = TestRenewApiKeyStep.make_flow()
+
+        with patch(
+            "custom_components.diagral.config_flow.async_renew_api_key",
+            AsyncMock(side_effect=raised),
+        ):
+            result = await flow.async_step_renew_api_key({})
+
+        assert result["errors"] == {"base": error}
+        assert result["description_placeholders"] is None
 
 
 class TestManageApiKeys:

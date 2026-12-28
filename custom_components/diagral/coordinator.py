@@ -32,10 +32,14 @@ import homeassistant.util.dt as dt_util
 
 from .auth_failures import clear_auth_failures, read_clock_offset, record_auth_failure
 from .const import (
+    ANOMALIES_READ_TIMEOUT,
     BRAND,
     CONF_API_KEY,
     CONF_SERIAL_ID,
     DEFAULT_SCAN_INTERVAL,
+    DETAIL_ACCESS_LOST,
+    DETAIL_CENTRAL_OFFLINE,
+    DETAIL_CLOCK_REFUSED,
     DIAGRAL_VENDOR,
     DOMAIN,
     HTTP_SERVER_ERROR,
@@ -52,8 +56,15 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
+def is_central_offline(err: Exception) -> bool:
+    """Return whether Diagral said it cannot reach the central."""
+    return isinstance(err, ServerError) and err.detail == DETAIL_CENTRAL_OFFLINE
+
+
 def is_transient_error(err: Exception) -> bool:
     """Return whether a failed read may succeed when retried."""
+    if is_central_offline(err):
+        return False
     if isinstance(err, TimeoutError | ClientError | ServerError):
         return True
     status_code = getattr(err, "status_code", None)
@@ -102,13 +113,18 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
         self.last_success: datetime | None = None
         self.last_error: str | None = None
         self.webhook_status: str | None = None
+        # Why Diagral refused the webhook URL, when it said so
+        self.webhook_refusal: str | None = None
         self.last_webhook: datetime | None = None
         self.cloud_reachable: bool | None = None
+        self.central_connected: bool | None = None
+        self.anomalies_available = True
 
     @callback
-    def async_set_webhook_status(self, status: str) -> None:
+    def async_set_webhook_status(self, status: str, refusal: str | None = None) -> None:
         """Record the state of the webhook and refresh the entities."""
         self.webhook_status = status
+        self.webhook_refusal = refusal
         self.async_update_listeners()
 
     @callback
@@ -120,7 +136,9 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from Diagral API, retrying transient failures."""
         _LOGGER.debug("Updating data with API instance: %s", id(self.api))
-        self.cloud_reachable = await self._async_ping()
+        self.cloud_reachable, self.central_connected = await asyncio.gather(
+            self._async_ping(), self._async_read_connection_state()
+        )
         # A failed first refresh fails the setup, which Home Assistant retries.
         timeouts = READ_ATTEMPT_TIMEOUTS if self.data else READ_ATTEMPT_TIMEOUTS[:1]
         try:
@@ -131,61 +149,85 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed("Timeout communicating with API") from err
         except DiagralAPIError as err:
             self.last_error = type(err).__name__
+            if is_central_offline(err):
+                self.central_connected = False
+                raise UpdateFailed(
+                    "The alarm central is not connected to the Diagral cloud"
+                ) from err
+            if isinstance(err, PinCodeError):
+                # Only the user knows the new PIN: the reauth asks for it
+                clear_auth_failures(self.hass, self.config_entry.entry_id)
+                raise ConfigEntryAuthFailed(
+                    "Diagral refused the stored PIN code"
+                ) from err
             if (
                 isinstance(err, AuthenticationError)
-                and not isinstance(err, PinCodeError)
                 and err.status_code == HTTPStatus.UNAUTHORIZED
             ):
-                try:
-                    # A 401 alone can also mean a wrong PIN or a cloud error.
-                    # A new client avoids a cached bearer token that may have
-                    # expired while normal signed reads kept working.
-                    async with DiagralAPI(
-                        username=self.config_entry.data[CONF_USERNAME],
-                        password=self.config_entry.data[CONF_PASSWORD],
-                        request_timeout=INTERACTIVE_REQUEST_TIMEOUT,
-                        session=self.api.session,
-                        vendor=DIAGRAL_VENDOR,
-                    ) as account_api:
-                        systems = await account_api.get_systems()
-                except AuthenticationError as account_err:
-                    # The password is refused too: only the user can fix it
-                    clear_auth_failures(self.hass, self.config_entry.entry_id)
-                    raise ConfigEntryAuthFailed(
-                        "Diagral refused the stored account"
-                    ) from account_err
-                except DiagralAPIError:
-                    pass
-                else:
-                    if (
-                        stored_key_is_listed(
-                            systems,
-                            self.config_entry.data[CONF_SERIAL_ID],
-                            self.config_entry.data[CONF_API_KEY],
-                        )
-                        is False
-                    ):
-                        # Home Assistant raises its own repair for a reauth
-                        clear_auth_failures(self.hass, self.config_entry.entry_id)
-                        raise ConfigEntryAuthFailed(
-                            "The stored Diagral API key is absent from the central"
-                        ) from err
-                # The key may still work or not: a renewal may fix it
+                # A clock or a lost access is said outright: no need to ask the account
+                if err.detail not in (DETAIL_CLOCK_REFUSED, DETAIL_ACCESS_LOST):
+                    await self._async_check_stored_key(err)
+                # The repair fits the cause; only a refused key offers a renewal
                 record_auth_failure(
-                    self.hass, self.config_entry, read_clock_offset(self.api)
+                    self.hass,
+                    self.config_entry,
+                    read_clock_offset(self.api),
+                    err.detail,
                 )
             raise UpdateFailed(f"Error communicating with API: {err}") from err
 
-        self.last_success = dt_util.utcnow()
         clear_auth_failures(self.hass, self.config_entry.entry_id)
         self.last_error = None
 
         if updated_data is None:
             _LOGGER.debug("Received invalid data from API, keeping old data")
             return self.data
+        self.last_success = dt_util.utcnow()
         self.data = updated_data
         await self._update_device_info()
         return updated_data
+
+    async def _async_check_stored_key(self, err: AuthenticationError) -> None:
+        """Ask the account whether the refused key still exists.
+
+        Raises ConfigEntryAuthFailed when the account's password or the key is
+        gone, as only the user can fix either; returns when the key is listed or
+        the account cannot tell.
+        """
+        try:
+            # A 401 alone can also mean a cloud error.
+            # A new client avoids a cached bearer token that may have
+            # expired while normal signed reads kept working.
+            async with DiagralAPI(
+                username=self.config_entry.data[CONF_USERNAME],
+                password=self.config_entry.data[CONF_PASSWORD],
+                request_timeout=INTERACTIVE_REQUEST_TIMEOUT,
+                session=self.api.session,
+                vendor=DIAGRAL_VENDOR,
+            ) as account_api:
+                systems = await account_api.get_systems()
+        except AuthenticationError as account_err:
+            # The password is refused too: only the user can fix it
+            clear_auth_failures(self.hass, self.config_entry.entry_id)
+            raise ConfigEntryAuthFailed(
+                "Diagral refused the stored account"
+            ) from account_err
+        except DiagralAPIError:
+            pass
+        else:
+            if (
+                stored_key_is_listed(
+                    systems,
+                    self.config_entry.data[CONF_SERIAL_ID],
+                    self.config_entry.data[CONF_API_KEY],
+                )
+                is False
+            ):
+                # Home Assistant raises its own repair for a reauth
+                clear_auth_failures(self.hass, self.config_entry.entry_id)
+                raise ConfigEntryAuthFailed(
+                    "The stored Diagral API key is absent from the central"
+                ) from err
 
     async def _async_ping(self) -> bool:
         """Tell whether the cloud answers at all, whatever the credentials."""
@@ -198,6 +240,19 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
             )
             return False
         return True
+
+    async def _async_read_connection_state(self) -> bool | None:
+        """Ask Diagral whether the central is connected, or None if it cannot tell."""
+        try:
+            async with asyncio.timeout(PING_TIMEOUT):
+                state = await self.api.get_connection_state()
+        except (DiagralAPIError, TimeoutError) as err:
+            _LOGGER.debug(
+                "Diagral did not say whether the central is connected (%s)",
+                type(err).__name__,
+            )
+            return None
+        return state.connected
 
     async def _async_read_with_retries(
         self, timeouts: tuple[float, ...]
@@ -225,7 +280,7 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
         alarm_config: AlarmConfiguration = await self.api.get_configuration()
         devices_infos: DeviceInfos = await self.api.get_devices_info()
         system_status: SystemStatus = await self.api.get_system_status()
-        anomalies: Anomalies = await self.api.get_anomalies()
+        anomalies = await self._async_read_anomalies()
         if not (alarm_config and system_status):
             return None
         return {
@@ -235,6 +290,20 @@ class DiagralDataUpdateCoordinator(DataUpdateCoordinator):
             "system_status": system_status,
             "anomalies": anomalies,
         }
+
+    async def _async_read_anomalies(self) -> Anomalies | None:
+        """Read the anomalies, or None when Diagral fails to give them."""
+        try:
+            async with asyncio.timeout(ANOMALIES_READ_TIMEOUT):
+                anomalies = await self.api.get_anomalies()
+        except (DiagralAPIError, TimeoutError) as err:
+            if not is_transient_error(err):
+                raise
+            _LOGGER.debug("Diagral anomalies unreadable (%s)", type(err).__name__)
+            self.anomalies_available = False
+            return None
+        self.anomalies_available = True
+        return anomalies
 
     def get_alarm_central_device(self) -> DeviceInfo:
         """Return the device info for the alarm."""

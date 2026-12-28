@@ -119,6 +119,22 @@ async def test_retry_registers_without_taking_over():
     )
 
 
+@pytest.mark.parametrize(
+    "kept", ["KEPTID", None], ids=["receiver-kept", "receiver-dropped"]
+)
+async def test_failed_retry_follows_the_receiver(kept):
+    """The entry routes to the receiver still listening, and to no other."""
+    entry = make_loaded_entry()
+    entry.runtime_data.webhook_id = "STALEID"
+    register = AsyncMock(
+        side_effect=WebhookUnavailable("webhook_registration_failed", webhook_id=kept)
+    )
+    with patch("custom_components.diagral.repairs.register_webhook", register):
+        await make_retry_flow(entry).async_step_confirm({})
+
+    assert entry.runtime_data.webhook_id == kept
+
+
 async def test_retry_aborts_when_it_fails_again():
     """A retry that fails again keeps the issue and says so."""
     register = AsyncMock(side_effect=WebhookUnavailable("webhook_registration_failed"))
@@ -303,3 +319,29 @@ async def test_far_clock_is_named_by_the_repair():
 
     assert result["errors"] == {"base": "clock_offset"}
     assert result["description_placeholders"]["clock_offset"] == "-42 s"
+
+
+@pytest.mark.parametrize(
+    ("raised", "error"),
+    [
+        ("clock", "clock_refused"),
+        ("access", "access_lost"),
+    ],
+    ids=["clock-refused", "access-lost"],
+)
+async def test_known_refusal_is_named_by_the_repair(raised, error):
+    """A new key would be refused too: the repair names what to fix."""
+    from custom_components.diagral.api_keys import AccessLostError, ClockOffsetError
+
+    exception = ClockOffsetError(None) if raised == "clock" else AccessLostError()
+    flow = make_auth_flow(MagicMock(title="fake home (FAKECENTRAL01)"))
+    with patch(
+        "custom_components.diagral.repairs.async_renew_api_key",
+        AsyncMock(side_effect=exception),
+    ):
+        result = await flow.async_step_confirm({})
+
+    assert result["errors"] == {"base": error}
+    assert result["description_placeholders"] == {
+        "entry_title": "fake home (FAKECENTRAL01)"
+    }

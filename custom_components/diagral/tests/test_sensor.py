@@ -398,6 +398,21 @@ class TestHealthSensors:
         assert description.entity_category == EntityCategory.DIAGNOSTIC
         assert description.entity_registry_enabled_default is False
 
+    def test_last_update_survives_a_polling_outage(self):
+        """The time of the last valid read stays shown while reads fail."""
+        read = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
+        coordinator = MagicMock(last_success=read)
+        coordinator.last_update_success = False
+        sensor = make_health_sensor("last_update", coordinator)
+        description = sensor.entity_description
+
+        assert sensor.native_value == read
+        assert sensor.available is True
+        assert sensor.unique_id == "entry1_diagral_FAKECENTRAL01_last_update"
+        assert description.device_class == SensorDeviceClass.TIMESTAMP
+        assert description.entity_category == EntityCategory.DIAGNOSTIC
+        assert description.entity_registry_enabled_default is False
+
     @pytest.mark.parametrize("language", ["en", "fr"])
     def test_every_state_is_translated(self, language):
         """Both languages name the sensors and every webhook state."""
@@ -407,6 +422,36 @@ class TestHealthSensors:
 
         assert set(translations["webhook_status"]["state"]) == set(WEBHOOK_STATUSES)
         assert translations["last_webhook"]["name"]
+        assert translations["last_update"]["name"]
+
+
+class TestAnomaliesAvailability:
+    """Only the anomaly sensor follows the anomaly read."""
+
+    @pytest.mark.parametrize(
+        ("key", "available"),
+        [("anomalies", False), ("active_groups", True)],
+        ids=["anomalies", "active-groups"],
+    )
+    def test_failed_anomaly_read(self, key, available):
+        """Unknown anomalies are unavailable, never zero; groups stay shown."""
+        sensor = make_sensor_mock()
+        sensor.entity_description = next(d for d in SENSORS if d.key == key)
+        sensor.coordinator = MagicMock(
+            last_update_success=True, anomalies_available=False
+        )
+
+        assert sensor.available is available
+
+    def test_read_anomalies_are_available(self):
+        """Read anomalies, even none, are shown."""
+        sensor = make_sensor_mock()
+        sensor.entity_description = next(d for d in SENSORS if d.key == "anomalies")
+        sensor.coordinator = MagicMock(
+            last_update_success=True, anomalies_available=True
+        )
+
+        assert sensor.available is True
 
 
 def make_live_sensor(key: str, data: dict) -> DiagralSensor:

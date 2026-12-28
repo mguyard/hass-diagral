@@ -42,20 +42,12 @@ When logging a bug, always ensure you send us the debug logs. How to enable them
       default: info
       logs:
         custom_components.diagral: debug # [!code highlight]
+        pydiagral: debug # [!code highlight]
     ```
   </TabItem>
 </Tabs>
 
-<Card title="Active debug on pydiagral library" icon="spider">
-For a more detailed insight into the issue, you can also enable debugging for the `pydiagral` library.
-```yaml
-logger:
-  default: info
-  logs:
-    custom_components.diagral: debug
-    pydiagral.api: debug # [!code highlight]
-```
-</Card>
+Both ways include the logs of `pydiagral`, the library that talks to the Diagral cloud: they show the errors Diagral answers.
 
 ### Warnings about Diagral data
 

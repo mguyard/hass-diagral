@@ -45,6 +45,16 @@ CLOUD_REACHABLE = DiagralHealthSensorDescription(
 )
 
 
+# Asked apart from the other reads, so it still answers while they fail
+CENTRAL_CONNECTION = DiagralHealthSensorDescription(
+    key="central_connection",
+    translation_key="central_connection",
+    device_class=BinarySensorDeviceClass.CONNECTIVITY,
+    entity_category=EntityCategory.DIAGNOSTIC,
+    is_on_fn=lambda coordinator: coordinator.central_connected,
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: DiagralConfigEntry,
@@ -54,7 +64,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.coordinator
     async_add_entities(
         DiagralHealthSensor(coordinator, entry, description)
-        for description in (CLOUD_CONNECTION, CLOUD_REACHABLE)
+        for description in (CLOUD_CONNECTION, CLOUD_REACHABLE, CENTRAL_CONNECTION)
     )
 
 

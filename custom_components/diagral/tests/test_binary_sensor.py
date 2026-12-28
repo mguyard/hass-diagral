@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from custom_components.diagral.binary_sensor import (
+    CENTRAL_CONNECTION,
     CLOUD_CONNECTION,
     CLOUD_REACHABLE,
     DiagralHealthSensor,
@@ -16,16 +17,21 @@ from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.const import EntityCategory
 
 TRANSLATIONS = pathlib.Path(__file__).parent.parent / "translations"
-DESCRIPTIONS = [CLOUD_CONNECTION, CLOUD_REACHABLE]
-DESCRIPTION_IDS = ["cloud-connection", "cloud-reachable"]
+DESCRIPTIONS = [CLOUD_CONNECTION, CLOUD_REACHABLE, CENTRAL_CONNECTION]
+DESCRIPTION_IDS = ["cloud-connection", "cloud-reachable", "central-connection"]
 
 
 def make_sensor(
-    description, last_update_success: bool = True, cloud_reachable: bool | None = True
+    description,
+    last_update_success: bool = True,
+    cloud_reachable: bool | None = True,
+    central_connected: bool | None = True,
 ) -> DiagralHealthSensor:
     """Return a sensor bound to a coordinator in the given state."""
     coordinator = MagicMock(
-        last_update_success=last_update_success, cloud_reachable=cloud_reachable
+        last_update_success=last_update_success,
+        cloud_reachable=cloud_reachable,
+        central_connected=central_connected,
     )
     coordinator.data = {
         "alarm_config": SimpleNamespace(
@@ -60,6 +66,22 @@ class TestCloudReachable:
         )
 
         assert sensor.is_on is reachable
+        assert sensor.available is True
+
+
+class TestCentralConnection:
+    """The sensor tells whether the central itself is connected to Diagral."""
+
+    @pytest.mark.parametrize(
+        "connected", [True, False, None], ids=["online", "offline", "unknown"]
+    )
+    def test_follows_diagral_answer(self, connected):
+        """It mirrors Diagral's answer, even while the other reads fail."""
+        sensor = make_sensor(
+            CENTRAL_CONNECTION, last_update_success=False, central_connected=connected
+        )
+
+        assert sensor.is_on is connected
         assert sensor.available is True
 
 

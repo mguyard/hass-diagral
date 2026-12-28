@@ -9,20 +9,22 @@ from pydiagral.api import DiagralAPI
 from pydiagral.exceptions import (
     APIKeyCreationError,
     APIValidationError,
+    AuthenticationError,
     DiagralAPIError,
-    PinCodeError,
 )
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .auth_failures import clock_is_off, read_clock_offset
+from .auth_failures import clock_is_off, format_clock_offset, read_clock_offset
 from .const import (
     CONF_API_KEY,
     CONF_PIN_CODE,
     CONF_SECRET_KEY,
     CONF_SERIAL_ID,
+    DETAIL_ACCESS_LOST,
+    DETAIL_CLOCK_REFUSED,
     DIAGRAL_VENDOR,
     INTERACTIVE_REQUEST_TIMEOUT,
 )
@@ -44,12 +46,48 @@ def mask_api_key(api_key: str) -> str:
 
 
 class ClockOffsetError(Exception):
-    """Diagral refused a signed request and the host clock is far from its own."""
+    """Diagral refused a signed request because of the host clock."""
 
-    def __init__(self, offset: float) -> None:
-        """Keep the measured offset, in seconds, positive when ahead."""
-        super().__init__(f"The host clock is {offset:+.0f} s from Diagral's")
+    def __init__(self, offset: float | None) -> None:
+        """Keep the measured offset in seconds, positive when ahead, if large."""
+        super().__init__(
+            "Diagral refused the request time"
+            if offset is None
+            else f"The host clock is {offset:+.0f} s from Diagral's"
+        )
         self.offset = offset
+
+
+class AccessLostError(Exception):
+    """The account that created the key no longer has access to the central."""
+
+
+def renewal_form_errors(err: Exception) -> tuple[dict[str, str], dict[str, str]]:
+    """Return the form errors and placeholders of a refused renewal, if known."""
+    if isinstance(err, ClockOffsetError):
+        if err.offset is None:
+            return {"base": "clock_refused"}, {}
+        return {"base": "clock_offset"}, {
+            "clock_offset": format_clock_offset(err.offset)
+        }
+    if isinstance(err, AccessLostError):
+        return {"base": "access_lost"}, {}
+    return {}, {}
+
+
+def raise_for_refusal(err: AuthenticationError, api: DiagralAPI) -> None:
+    """Raise what Diagral's reason for a 401 means, when it gave one.
+
+    Raises:
+        ClockOffsetError: Diagral refused the request time.
+        AccessLostError: The key's account lost access to the central.
+
+    """
+    if err.detail == DETAIL_CLOCK_REFUSED:
+        offset = read_clock_offset(api)
+        raise ClockOffsetError(offset if clock_is_off(offset) else None) from err
+    if err.detail == DETAIL_ACCESS_LOST:
+        raise AccessLostError from err
 
 
 def account_client(hass: HomeAssistant, entry: ConfigEntry) -> DiagralAPI:
@@ -74,8 +112,8 @@ async def async_renew_api_key(hass: HomeAssistant, entry: ConfigEntry) -> None:
     already be gone, which is often why it is renewed.
 
     Raises:
-        ClockOffsetError: The new key was refused and the host clock is far from
-            Diagral's, which explains it better than the PIN; no key was kept.
+        ClockOffsetError: Diagral refused the request time; no key was kept.
+        AccessLostError: The account lost access to the central; no key was kept.
         PinCodeError: Diagral refused the stored PIN; no key was kept.
         AuthenticationError: Diagral refused the stored account.
         DiagralAPIError: Any other failure before the new key was stored.
@@ -85,11 +123,8 @@ async def async_renew_api_key(hass: HomeAssistant, entry: ConfigEntry) -> None:
     async with account_client(hass, entry) as diagral:
         try:
             result = await diagral.try_connection(ephemeral=False)
-        except PinCodeError as err:
-            # pydiagral blames the PIN for any 401 on a key it just created
-            offset = read_clock_offset(diagral)
-            if clock_is_off(offset):
-                raise ClockOffsetError(offset) from err
+        except AuthenticationError as err:
+            raise_for_refusal(err, diagral)
             raise
         if result.keys is None:
             raise APIKeyCreationError("Diagral returned no API key")

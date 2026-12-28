@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from custom_components.diagral import coordinator as coordinator_module
 from custom_components.diagral.const import (
+    ANOMALIES_READ_TIMEOUT,
     CONF_API_KEY,
     CONF_SERIAL_ID,
     DIAGRAL_VENDOR,
@@ -16,7 +17,10 @@ from custom_components.diagral.const import (
     READ_RETRY_BUDGET,
     READ_RETRY_PAUSES,
 )
-from custom_components.diagral.coordinator import DiagralDataUpdateCoordinator
+from custom_components.diagral.coordinator import (
+    DiagralDataUpdateCoordinator,
+    is_transient_error,
+)
 from pydiagral.exceptions import (
     AuthenticationError,
     ClientError,
@@ -48,6 +52,9 @@ def make_coordinator(data=OLD_DATA):
     coordinator.data = data
     coordinator.api = MagicMock()
     coordinator.api.ping = AsyncMock(return_value=SimpleNamespace(status="we're alive"))
+    coordinator.api.get_connection_state = AsyncMock(
+        return_value=SimpleNamespace(connected=True)
+    )
     coordinator.api.get_configuration = AsyncMock(return_value=MagicMock(groups=[]))
     coordinator.api.get_devices_info = AsyncMock(return_value=MagicMock())
     coordinator.api.get_system_status = AsyncMock(return_value=MagicMock())
@@ -280,9 +287,14 @@ class TestMissingApiKey:
         "error",
         [
             AuthenticationError("HTTP 403", status_code=403),
-            PinCodeError("PIN refused", status_code=401),
+            AuthenticationError(
+                "HTTP 401", status_code=401, detail="Timestamp is too old or invalid"
+            ),
+            AuthenticationError(
+                "HTTP 401", status_code=401, detail="Invalid API key for this system"
+            ),
         ],
-        ids=["not-401", "pin-refused"],
+        ids=["not-401", "clock-refused", "access-lost"],
     )
     async def test_other_auth_failures_do_not_check_api_key(self, sleep, error):
         """Only an account 401 calls the independent key check."""
@@ -347,7 +359,7 @@ class TestAuthFailureStreak:
 
         assert isinstance(error, UpdateFailed)
         streak.record.assert_called_once_with(
-            coordinator.hass, coordinator.config_entry, None
+            coordinator.hass, coordinator.config_entry, None, None
         )
         streak.clear.assert_not_called()
 
@@ -362,8 +374,54 @@ class TestAuthFailureStreak:
         )
 
         streak.record.assert_called_once_with(
-            coordinator.hass, coordinator.config_entry, 42.0
+            coordinator.hass, coordinator.config_entry, 42.0, None
         )
+
+    @pytest.mark.parametrize(
+        "detail",
+        ["Timestamp is too old or invalid", "Invalid API key for this system"],
+        ids=["clock-refused", "access-lost"],
+    )
+    async def test_refusal_reason_is_counted_without_asking_the_account(
+        self, sleep, streak, detail
+    ):
+        """Diagral said why: the account is not asked, the reason goes along."""
+        coordinator = make_coordinator()
+        coordinator.api.clock_offset = 3.0
+        coordinator.api.get_system_status.side_effect = AuthenticationError(
+            "HTTP 401", status_code=401, detail=detail
+        )
+        api_cls = MagicMock()
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(UpdateFailed),
+        ):
+            await coordinator._async_update_data()
+
+        api_cls.assert_not_called()
+        streak.record.assert_called_once_with(
+            coordinator.hass, coordinator.config_entry, 3.0, detail
+        )
+
+    async def test_refused_pin_hands_over_to_reauthentication(self, sleep, streak):
+        """Only the user knows the new PIN: the reauth asks for it, at once."""
+        coordinator = make_coordinator()
+        coordinator.api.get_system_status.side_effect = PinCodeError(
+            "PIN refused", status_code=401, detail="Invalid PIN code"
+        )
+        api_cls = MagicMock()
+
+        with (
+            patch("custom_components.diagral.coordinator.DiagralAPI", api_cls),
+            pytest.raises(ConfigEntryAuthFailed),
+        ):
+            await coordinator._async_update_data()
+
+        api_cls.assert_not_called()
+        streak.clear.assert_called_once_with(coordinator.hass, "entry1")
+        streak.record.assert_not_called()
+        sleep.assert_not_awaited()
 
     async def test_refused_account_hands_over_to_reauthentication(self, sleep, streak):
         """Key and password both refused: only a new password can fix it."""
@@ -423,7 +481,7 @@ class TestDeadlines:
     """Tests for the per-attempt deadlines and the overall budget."""
 
     async def test_each_attempt_gets_a_longer_deadline(self, sleep):
-        """After the ping, attempts run under 30, 45 then 60 s, inside the budget."""
+        """After the ping and connection check, attempts run under 30, 45, 60 s."""
         coordinator = make_coordinator()
         coordinator.api.get_system_status.side_effect = ServerError("HTTP 500")
         real_timeout = asyncio.timeout
@@ -435,6 +493,7 @@ class TestDeadlines:
         ):
             await coordinator._async_update_data()
         assert [args.args[0] for args in timeout.call_args_list] == [
+            PING_TIMEOUT,
             PING_TIMEOUT,
             READ_RETRY_BUDGET,
             *READ_ATTEMPT_TIMEOUTS,
@@ -511,6 +570,17 @@ class TestHealth:
             await coordinator._async_update_data()
         assert coordinator.last_error == "ServerError"
 
+    async def test_unusable_answer_keeps_the_last_valid_read_time(self, sleep):
+        """Old data kept after an unusable answer is not a new reading."""
+        coordinator = make_coordinator()
+        await coordinator._async_update_data()
+        valid_read, valid_data = coordinator.last_success, coordinator.data
+
+        coordinator.api.get_system_status.return_value = None
+        assert await coordinator._async_update_data() is valid_data
+
+        assert coordinator.last_success == valid_read
+
     async def test_answered_ping_marks_the_cloud_reachable(self, sleep):
         """Each refresh pings the cloud, whatever the credentials."""
         coordinator = make_coordinator()
@@ -580,6 +650,177 @@ def make_device_coordinator(sw_version: str | None) -> tuple[MagicMock, MagicMoc
         else SimpleNamespace(id="device1", sw_version=sw_version)
     )
     return coordinator, registry
+
+
+def central_offline() -> ServerError:
+    """Return Diagral's answer once it knows the central is offline."""
+    return ServerError(
+        "Diagral service error (HTTP 500): could not establish connection to system",
+        status_code=500,
+        detail="could not establish connection to system",
+    )
+
+
+class TestCentralConnection:
+    """Each refresh asks Diagral whether the central itself is connected."""
+
+    @pytest.mark.parametrize(
+        "connected", [True, False, None], ids=["online", "offline", "unknown"]
+    )
+    async def test_answer_is_kept(self, sleep, connected):
+        """Diagral's answer is kept as is: a missing value stays unknown."""
+        coordinator = make_coordinator()
+        coordinator.api.get_connection_state.return_value = SimpleNamespace(
+            connected=connected
+        )
+
+        await coordinator._async_update_data()
+
+        coordinator.api.get_connection_state.assert_awaited_once()
+        assert coordinator.central_connected is connected
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ServerError("HTTP 503"),
+            ClientError("Network error"),
+            AuthenticationError("HTTP 401", status_code=401),
+        ],
+        ids=["server-error", "network", "refused"],
+    )
+    async def test_unanswered_question_is_unknown(self, sleep, error):
+        """A failed answer says nothing about the central, and the reads go on."""
+        coordinator = make_coordinator()
+        coordinator.api.get_connection_state.side_effect = error
+
+        await coordinator._async_update_data()
+
+        assert coordinator.central_connected is None
+        coordinator.api.get_system_status.assert_awaited()
+
+    async def test_hung_question_is_cut_short(self, sleep):
+        """An answer that never comes gives up instead of holding the refresh."""
+        coordinator = make_coordinator()
+
+        async def hang() -> None:
+            await asyncio.Event().wait()
+
+        coordinator.api.get_connection_state.side_effect = hang
+        with patch.object(coordinator_module, "PING_TIMEOUT", 0.01):
+            await coordinator._async_update_data()
+
+        assert coordinator.central_connected is None
+
+    async def test_answer_survives_failed_reads(self, sleep):
+        """Asked before the reads, the answer is kept when they fail."""
+        coordinator = make_coordinator()
+        coordinator.api.get_connection_state.return_value = SimpleNamespace(
+            connected=False
+        )
+        coordinator.api.get_system_status.side_effect = central_offline()
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert coordinator.central_connected is False
+
+    async def test_offline_central_is_not_retried(self, sleep):
+        """Retrying cannot reach an offline central: the update fails at once."""
+        coordinator = make_coordinator()
+        coordinator.api.get_system_status.side_effect = central_offline()
+
+        with pytest.raises(UpdateFailed, match="not connected"):
+            await coordinator._async_update_data()
+
+        coordinator.api.get_system_status.assert_awaited_once()
+        sleep.assert_not_awaited()
+
+    async def test_offline_answer_marks_the_central_offline(self, sleep):
+        """Diagral saying so outright outweighs an unanswered question."""
+        coordinator = make_coordinator()
+        coordinator.api.get_connection_state.side_effect = ClientError("Network")
+        coordinator.api.get_system_status.side_effect = central_offline()
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert coordinator.central_connected is False
+
+    @pytest.mark.parametrize(
+        ("error", "transient"),
+        [
+            (central_offline(), False),
+            (
+                ServerError(
+                    "Diagral service error (HTTP 503)",
+                    status_code=503,
+                    detail="SOAP service temporarily unavailable.",
+                ),
+                True,
+            ),
+        ],
+        ids=["offline", "not-noticed-yet"],
+    )
+    def test_only_a_known_offline_central_is_final(self, error, transient):
+        """The 503 may also be a Diagral fault, so it is still retried."""
+        assert is_transient_error(error) is transient
+
+
+class TestAnomaliesApart:
+    """A failed anomaly read hides the anomalies, not the alarm."""
+
+    @pytest.mark.parametrize("error", TRANSIENT_ERRORS, ids=TRANSIENT_IDS)
+    async def test_failed_read_keeps_the_alarm(self, sleep, error):
+        """The refresh succeeds without retrying; only the anomalies are unknown."""
+        coordinator = make_coordinator()
+        coordinator.api.get_anomalies.side_effect = error
+
+        data = await coordinator._async_update_data()
+
+        assert data["anomalies"] is None
+        assert coordinator.anomalies_available is False
+        assert data["system_status"] is coordinator.api.get_system_status.return_value
+        coordinator.api.get_system_status.assert_awaited_once()
+        sleep.assert_not_awaited()
+
+    async def test_slow_read_is_cut_short(self, sleep):
+        """A stalled anomaly read gives up on its own deadline."""
+        coordinator = make_coordinator()
+
+        async def hang() -> None:
+            await asyncio.Event().wait()
+
+        coordinator.api.get_anomalies.side_effect = hang
+        with patch.object(coordinator_module, "ANOMALIES_READ_TIMEOUT", 0.01):
+            data = await coordinator._async_update_data()
+
+        assert data["anomalies"] is None
+        assert coordinator.anomalies_available is False
+
+    async def test_next_read_brings_them_back(self, sleep):
+        """Anomalies are available again as soon as they are read."""
+        coordinator = make_coordinator()
+        coordinator.api.get_anomalies.side_effect = ServerError("HTTP 503")
+        await coordinator._async_update_data()
+
+        coordinator.api.get_anomalies.side_effect = None
+        await coordinator._async_update_data()
+
+        assert coordinator.anomalies_available is True
+
+    async def test_refusal_still_fails_the_refresh(self, sleep):
+        """A refused request is not an outage: it stays visible."""
+        coordinator = make_coordinator()
+        coordinator.api.get_anomalies.side_effect = ValidationError(
+            "HTTP 400", status_code=400
+        )
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+    def test_deadline_leaves_room_for_the_state(self):
+        """The anomaly read can never use up the first attempt on its own."""
+        assert READ_ATTEMPT_TIMEOUTS[0] > ANOMALIES_READ_TIMEOUT
 
 
 class TestDeviceInfo:

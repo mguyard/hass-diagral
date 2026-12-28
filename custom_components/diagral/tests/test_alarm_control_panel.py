@@ -21,7 +21,9 @@ from pydiagral.exceptions import (
     AuthenticationError,
     ClientError,
     DiagralAPIError,
+    PinCodeError,
     ServerError,
+    SystemBusyError,
 )
 import pytest
 import yaml
@@ -404,6 +406,59 @@ class TestCommands:
         panel._api.start_system.assert_not_awaited()
 
     @pytest.mark.parametrize(
+        ("method", "args", "command", "returned"), COMMANDS, ids=COMMAND_IDS
+    )
+    @pytest.mark.parametrize("status", [423, 429], ids=["locked", "too-many"])
+    async def test_busy_system_refuses_without_a_status_read(
+        self, method, args, command, returned, status
+    ):
+        """Diagral refused it before running it: nothing to check or retry."""
+        panel = make_commanded_panel()
+        getattr(panel._api, command).side_effect = SystemBusyError(
+            f"Diagral system busy, retry later (HTTP {status})", status_code=status
+        )
+        with pytest.raises(HomeAssistantError) as raised:
+            await getattr(panel, method)(*args)
+        assert raised.value.translation_key == "system_busy"
+        panel._api.get_system_status.assert_not_awaited()
+        panel.coordinator.async_set_updated_data.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("method", "args", "command", "returned"), COMMANDS, ids=COMMAND_IDS
+    )
+    async def test_offline_central_is_named_without_a_status_read(
+        self, method, args, command, returned
+    ):
+        """Diagral could not reach the central: the command did not run."""
+        panel = make_commanded_panel()
+        getattr(panel._api, command).side_effect = ServerError(
+            "Diagral service error (HTTP 500): could not establish connection to system",
+            status_code=500,
+            detail="could not establish connection to system",
+        )
+        with pytest.raises(HomeAssistantError) as raised:
+            await getattr(panel, method)(*args)
+        assert raised.value.translation_key == "central_offline"
+        panel._api.get_system_status.assert_not_awaited()
+        panel.coordinator.async_set_updated_data.assert_not_called()
+
+    async def test_refused_pin_asks_for_reauthentication(self):
+        """Only the user knows the new PIN: the command says so and reauth starts."""
+        panel = make_commanded_panel()
+        panel._api.start_system.side_effect = PinCodeError(
+            "Diagral rejected the PIN code (HTTP 401)",
+            status_code=401,
+            detail="Invalid PIN code",
+        )
+        with pytest.raises(HomeAssistantError) as raised:
+            await panel.async_alarm_arm_away()
+        assert raised.value.translation_key == "pin_refused"
+        panel.coordinator.config_entry.async_start_reauth.assert_called_once_with(
+            panel.hass
+        )
+        panel._api.get_system_status.assert_not_awaited()
+
+    @pytest.mark.parametrize(
         "error",
         [
             AuthenticationError("Authentication rejected by Diagral"),
@@ -557,6 +612,29 @@ class TestWebhookActions:
         ):
             await panel.action_register_webhook()
         assert raised.value.translation_key == reason
+
+    @pytest.mark.parametrize(
+        "kept", ["WEBHOOKID", None], ids=["receiver-kept", "receiver-dropped"]
+    )
+    async def test_register_failure_follows_the_receiver(self, kept):
+        """The entry routes to the receiver still listening, and to no other."""
+        panel = make_webhook_panel()
+        entry = panel.hass.config_entries.async_get_entry.return_value
+        entry.runtime_data.webhook_id = "STALEID"
+        with (
+            patch.object(
+                panel_module,
+                "register_webhook",
+                AsyncMock(
+                    side_effect=panel_module.WebhookUnavailable(
+                        "webhook_registration_failed", webhook_id=kept
+                    )
+                ),
+            ),
+            pytest.raises(HomeAssistantError),
+        ):
+            await panel.action_register_webhook()
+        assert entry.runtime_data.webhook_id == kept
 
     async def test_unregister_failure_raises(self):
         """An unregistration Diagral refuses raises a translated error."""

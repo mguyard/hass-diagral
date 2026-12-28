@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from custom_components.diagral.auth_failures import (
+    auth_failure_cause,
     clear_auth_failures,
     format_clock_offset,
     read_clock_offset,
@@ -19,6 +20,9 @@ from custom_components.diagral.const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     ISSUE_AUTH_FAILURE,
+    ISSUE_AUTH_FAILURE_ACCESS,
+    ISSUE_AUTH_FAILURE_CLOCK,
+    ISSUE_AUTH_FAILURE_CLOCK_REFUSED,
 )
 import pytest
 
@@ -35,7 +39,10 @@ def ir():
 
 
 def record_at(
-    hass: MagicMock, *moments: datetime, clock_offset: float | None = None
+    hass: MagicMock,
+    *moments: datetime,
+    clock_offset: float | None = None,
+    detail: str | None = None,
 ) -> None:
     """Record one refused update at each moment."""
     for moment in moments:
@@ -43,7 +50,7 @@ def record_at(
             "custom_components.diagral.auth_failures.dt_util.utcnow",
             return_value=moment,
         ):
-            record_auth_failure(hass, ENTRY, clock_offset)
+            record_auth_failure(hass, ENTRY, clock_offset, detail)
 
 
 def make_hass() -> MagicMock:
@@ -183,10 +190,16 @@ def test_repair_is_translated(language):
     assert set(fix_flow["error"]) == {
         "renew_pin_refused",
         "clock_offset",
+        "clock_refused",
+        "access_lost",
         "invalid_auth",
         "cannot_connect",
     }
     assert fix_flow["abort"]["entry_removed"]
+    # Repairs without a fix flow: the issue itself says what to do
+    for cause in (ISSUE_AUTH_FAILURE_CLOCK_REFUSED, ISSUE_AUTH_FAILURE_ACCESS):
+        assert "{entry_title}" in translations["issues"][cause]["title"]
+        assert translations["issues"][cause]["description"]
 
 
 LASTING = (START, START + timedelta(minutes=5), START + timedelta(minutes=10))
@@ -249,6 +262,58 @@ class TestClockOffset:
         """Positive is ahead of Diagral, negative behind."""
         assert format_clock_offset(3.2) == "+3 s"
         assert format_clock_offset(-3.7) == "-4 s"
+
+
+CLOCK_REFUSED = "Timestamp is too old or invalid"
+ACCESS_LOST = "Invalid API key for this system"
+
+
+class TestRefusalReason:
+    """Diagral's reason for a 401 picks the repair."""
+
+    @pytest.mark.parametrize(
+        ("offset", "detail", "cause"),
+        [
+            (None, None, ISSUE_AUTH_FAILURE),
+            (42.0, None, ISSUE_AUTH_FAILURE_CLOCK),
+            (42.0, CLOCK_REFUSED, ISSUE_AUTH_FAILURE_CLOCK),
+            (1.0, CLOCK_REFUSED, ISSUE_AUTH_FAILURE_CLOCK_REFUSED),
+            (None, CLOCK_REFUSED, ISSUE_AUTH_FAILURE_CLOCK_REFUSED),
+            (42.0, ACCESS_LOST, ISSUE_AUTH_FAILURE_ACCESS),
+            (None, "Something else", ISSUE_AUTH_FAILURE),
+        ],
+        ids=[
+            "no-reason",
+            "far-clock",
+            "far-clock-said",
+            "close-clock-said",
+            "unmeasured-clock-said",
+            "access-lost-wins",
+            "unknown-reason",
+        ],
+    )
+    def test_cause(self, offset, detail, cause):
+        """A lost access wins: no clock fix would restore it."""
+        assert auth_failure_cause(offset, detail) == cause
+
+    @pytest.mark.parametrize(
+        ("detail", "cause"),
+        [
+            (CLOCK_REFUSED, ISSUE_AUTH_FAILURE_CLOCK_REFUSED),
+            (ACCESS_LOST, ISSUE_AUTH_FAILURE_ACCESS),
+        ],
+        ids=["clock-refused", "access-lost"],
+    )
+    def test_reason_raises_its_repair_without_renewal(self, ir, detail, cause):
+        """A new key would be refused as well: no fix flow is offered."""
+        hass = make_hass()
+
+        record_at(hass, *LASTING, detail=detail)
+
+        kwargs = ir.async_create_issue.call_args.kwargs
+        assert kwargs["translation_key"] == cause
+        assert kwargs["is_fixable"] is False
+        assert kwargs["translation_placeholders"] == {"entry_title": ENTRY.title}
 
 
 @pytest.mark.parametrize("language", ["en", "fr"])
