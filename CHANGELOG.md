@@ -1,3 +1,19 @@
+# [1.4.0-beta.4](https://github.com/mguyard/hass-diagral/compare/v1.4.0-beta.3...v1.4.0-beta.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **coordinator:** 🐛 Keep the alarm available when anomalies fail (co-authored by @Mins95) ([ce5999e](https://github.com/mguyard/hass-diagral/commit/ce5999ecdac33946ba637743d8b89103f1e809da))
+* **manifest:** 🐛 Include pydiagral in Home Assistant's debug logs ([687a79e](https://github.com/mguyard/hass-diagral/commit/687a79e72a7229200b4b0e7cc906af3b39d748a6))
+* **webhook:** 🐛 Keep the owned webhook receiver through a Diagral outage (co-authored by @Mins95) ([65d011f](https://github.com/mguyard/hass-diagral/commit/65d011fd406f7f21536eb37f5403ac9dd3c1de4a))
+
+
+### Features
+
+* ✨ Name Diagral's reasons for refusals with pydiagral 2.0.0b5 ([6c4cbe7](https://github.com/mguyard/hass-diagral/commit/6c4cbe7103b126ed2525a1a8b4b82c7a89b15958))
+* **binary_sensor:** ✨ Add a central connection sensor ([1925367](https://github.com/mguyard/hass-diagral/commit/19253679d091cd11b3f4cc854c276def4f26c8c4))
+* **sensor:** ✨ Add a Last update sensor for the last valid read ([1eda993](https://github.com/mguyard/hass-diagral/commit/1eda99349a2c168defb011bd3ecb7cf7578661d1))
+
 # [1.4.0-beta.3](https://github.com/mguyard/hass-diagral/compare/v1.4.0-beta.2...v1.4.0-beta.3) (2026-12-23)
 
 
